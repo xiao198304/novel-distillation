@@ -412,7 +412,7 @@ test('chapter choices persist, beat keyword and cooldown, respect hard constrain
   assert.throws(() => rule('pin', 'COM-01'))
   assert.deepEqual(
     plan(root, 3).selected.map((c) => c.id),
-    ['DIA-01'],
+    ['DIA-01', 'POV-01'], // Resident constraints have a separate quota.
   )
   rule('auto', 'DIA-01')
   assert.equal(plan(root, 3).selected[0].id, 'POV-01')
@@ -568,4 +568,167 @@ test('frequency counts snapshots not drafts, breaks at gaps and excludes residen
   assert.equal(s.rows.find((x) => x.id === sample.id).longest, 2)
   assert.equal(frequency(root, 2, 4).adjacent, 0)
   assert.equal(view(root, null, { stats: '1', from: 1, to: 2 }).total, 2)
+})
+
+import { inspectBrief, prepareBrief, editBrief } from '../brief.js'
+import { assess, feedback } from '../assessment.js'
+import { review } from '../review.js'
+import { clean } from '../studio.js'
+
+test('intent guard, packet priority, Chinese chapter numbers and mixed chapter references', (t) => {
+  const { root } = fixture(t)
+  const resolve = (s, w = false) => target([{ root }], root, s, w)?.n
+  assert.equal(resolve('写第十二章'), 12)
+  assert.equal(resolve('创作第一百零五章'), 105)
+  for (const s of [
+    '写第12章的细纲',
+    '请分析第12章的写作手法',
+    '写第12章，别写正文，只做情节推演',
+    '写第12章至第13章',
+  ])
+    assert.equal(resolve(s), undefined)
+  assert.equal(resolve('项目目录：' + root + '\n章节：第 12 章\n回顾第11章', true), 12)
+})
+test('resident principle coexists with scene card and negation blocks comedy', (t) => {
+  const { root, put } = fixture(t)
+  const card = clean({
+    ...sample,
+    id: 'POV2',
+    category: 'pov',
+    keywords: [],
+    schemaVersion: 2,
+    scenes: ['团购'],
+    steps: ['先看票根'],
+    examples: { positive: '只写看见的。' },
+  })
+  save(root, '技法卡.json', [card])
+  put('大纲/细纲_第003章.md', '主角目标：核算团购。不写误会，避免喜剧效果。')
+  const p = plan(root, 3)
+  assert.deepEqual(p.selected.map((c) => c.id).sort(), ['BUS-01', 'POV-01', 'POV2'])
+  assert.match(p.guidance, /先看票根/)
+  assert.throws(() => clean({ ...card, steps: 'bad' }))
+  assert.throws(() => clean({ ...card, examples: { positive: '字'.repeat(361) } }))
+})
+test('smart single flight and immutable lock with invalidation after outline change', async (t) => {
+  const { root, put } = fixture(t)
+  save(root, 'matching.json', { mode: 'smart' })
+  let calls = 0
+  const rank = async (input) => {
+    calls++
+    assert.ok(input.candidates.length <= 12)
+    return JSON.stringify({
+      picks: [{ id: 'COM-01', where: '问价', why: '误会' }],
+      note: '不要揭底',
+    })
+  }
+  const [a, b] = await Promise.all([prepareBrief(root, 3, rank), prepareBrief(root, 3, rank)])
+  assert.deepEqual(a, b)
+  assert.match(a.guidance, /不要揭底/)
+  let { brief } = inspectBrief(root, 3)
+  editBrief(root, 3, { revision: brief.revision, note: '作者锁定', locked: true })
+  assert.throws(() =>
+    editBrief(root, 3, { revision: brief.revision, note: '旧页面', locked: false }),
+  )
+  assert.match((await prepareBrief(root, 3, rank, true)).guidance, /作者锁定/)
+  assert.equal(calls, 1)
+  put('大纲/细纲_第003章.md', '误会，窗口问价')
+  assert.equal(inspectBrief(root, 3).brief.stale, true)
+  await prepareBrief(root, 3, rank)
+  assert.equal(calls, 2)
+})
+test('invalid ranking never revives omitted cards; manual mode skips requests', async (t) => {
+  const { root } = fixture(t)
+  save(root, 'matching.json', { mode: 'smart' })
+  save(root, 'overrides/003.json', { pin: ['DIA-01'], omit: ['COM-01'] })
+  const p = await prepareBrief(root, 3, async (data) => {
+    assert.ok(!data.candidates.some((c) => c.id === 'COM-01'))
+    return JSON.stringify({ picks: [{ id: 'COM-01', where: '', why: '' }], note: '不要注入' })
+  })
+  assert.doesNotMatch(p.guidance, /不要注入|双重理解/)
+  assert.match(inspectBrief(root, 3).brief.source, /回退/)
+  save(root, 'matching.json', { mode: 'manual' })
+  let called = false
+  const manual = await prepareBrief(root, 3, () => {
+    called = true
+  })
+  assert.equal(called, false)
+  assert.deepEqual(
+    manual.selected.map((x) => x.id),
+    ['DIA-01', 'POV-01'],
+  )
+})
+test('slow responses cannot overwrite edits or a changed outline', async (t) => {
+  const { root } = fixture(t)
+  save(root, 'matching.json', { mode: 'smart' })
+  const b = await prepareBrief(root, 3, async () => {
+    editBrief(root, 3, {
+      revision: inspectBrief(root, 3).brief.revision,
+      note: '新指导',
+      locked: true,
+    })
+    return JSON.stringify({ picks: [], note: '晚到的精排' })
+  })
+  assert.match(b.guidance, /新指导/)
+  assert.doesNotMatch(b.guidance, /晚到/)
+})
+test('semantic assessments require exact line evidence and known IDs', () => {
+  const data = assess(
+    JSON.stringify({
+      issues: [{ axis: '经营', line: 1, quote: '退款', status: '疑点', summary: '钱呢' }],
+      usage: [
+        { id: 'X', line: 1, quote: '退款', status: '采用' },
+        { id: 'Y', line: 2, quote: '退款', status: '采用' },
+        { id: 'Z', line: 2, quote: '退款', status: '采用' },
+      ],
+    }),
+    '无\r\n退款',
+    [{ id: 'X' }, { id: 'Y' }],
+  )
+  assert.deepEqual(data.issues[0].lines, [])
+  assert.match(data.issues[0].summary, /无法定位/)
+  assert.deepEqual(
+    data.usage.map((x) => x.status),
+    ['不确定', '采用'],
+  )
+})
+test('feedback and adoption belong to the reviewed revision; no double billing on recheck', async (t) => {
+  const { root, commit } = fixture(t)
+  const p = plan(root, 3)
+  save(root, 'chapters/003.json', { ...p, injected: true })
+  const text = '他看见退款了'
+  commit(text)
+  let calls = 0
+  const semantic = async () => {
+    calls++
+    return JSON.stringify({
+      issues: [],
+      usage: [{ id: 'BUS-01', line: 1, quote: '退款', status: '采用' }],
+    })
+  }
+  await Promise.all([review(root, 3, { semantic }), review(root, 3, { semantic })])
+  assert.equal(calls, 1)
+  const report = hash(text),
+    { reportHash } = JSON.parse(read(root, folder + '/reviews/003-' + report + '.json'))
+  const q = { report, reportHash, card: 'BUS-01', value: '认可' }
+  feedback(root, 3, q)
+  const row = () => frequency(root).rows.find((x) => x.id === 'BUS-01')
+  assert.equal(row().approved, 1)
+  assert.equal(row().adopted, 1)
+  commit('已修改')
+  assert.equal(row().approved, 0)
+  assert.throws(() => feedback(root, 3, q))
+})
+test('opening v0.5 book does not migrate or overwrite persisted files', (t) => {
+  const { root } = fixture(t)
+  const old = { copies: [], muted: [], candidates: [sample] }
+  save(root, 'library.json', old)
+  save(root, 'batches/queue.json', [
+    { id: 'paused', state: 'paused', done: 1, retries: 0, parts: [{}, {}] },
+  ])
+  const files = ['library.json', 'batches/queue.json', 'cursor.json', 'cards.json', 'profile.json']
+  const snapshot = () => files.map((f) => read(root, folder + '/' + f))
+  const before = snapshot()
+  assert.equal(inspectBrief(root, 3).applied.mode, 'rules')
+  assert.deepEqual(config(root).prefs, old)
+  assert.deepEqual(snapshot(), before)
 })

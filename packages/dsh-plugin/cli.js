@@ -1,18 +1,8 @@
+import { inspectBrief } from './brief.js'
 import { publish } from './workbench.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import {
-  enroll,
-  bookHome,
-  hash,
-  folder,
-  save,
-  safe,
-  validate,
-  config,
-  plan,
-  books,
-} from './core.js'
+import { enroll, bookHome, hash, folder, save, safe, validate, config, books } from './core.js'
 import { baseline, review } from './review.js'
 
 async function main([command, book, arg]) {
@@ -61,7 +51,8 @@ async function main([command, book, arg]) {
   }
   const n = Number(arg)
   if (!Number.isSafeInteger(n) || n < 1) throw Error('需要正整数章节号')
-  if (command === 'preview') return plan(root, n)
+  if (command === 'preview')
+    return config(root).profile.enabled ? inspectBrief(root, n).applied : null
   if (command === 'review') {
     const out = await review(root, n)
     return out ?? '未生成：已有报告、未提交、未启用或正文与追踪记录不符。'

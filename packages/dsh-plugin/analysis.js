@@ -1,5 +1,6 @@
+import { feedbackPath } from './assessment.js'
 import fs from 'node:fs'
-import { folder, safe, read } from './core.js'
+import { folder, safe, read, state, hash, pad } from './core.js'
 
 const normal = (s) =>
   s
@@ -52,6 +53,7 @@ export function frequency(root, from = 1, to = Number.MAX_SAFE_INTEGER) {
         .filter((x) => x.n >= from && x.n <= to)
         .sort((a, b) => a.n - b.n)
     : []
+  const committed = state(root)
   const rows = new Map(),
     seen = new Set()
   let previous,
@@ -74,6 +76,24 @@ export function frequency(root, from = 1, to = Number.MAX_SAFE_INTEGER) {
       skipped++
       continue
     }
+    let result,
+      feedback = {}
+    const digest = committed[n]?.body_sha256
+    if (/^[a-f0-9]{64}$/.test(digest))
+      try {
+        const key = folder + '/reviews/' + pad(n) + '-' + digest
+        const data = JSON.parse(read(root, key + '.json') || 'null')
+        if (
+          data?.digest === digest &&
+          data.snapshotHash === hash(read(root, dir + '/' + f)) &&
+          data.reportHash === hash(read(root, key + '.md'))
+        ) {
+          feedback = JSON.parse(
+            read(root, folder + '/' + feedbackPath(n, digest, data.reportHash)) || '{}',
+          )
+          result = data
+        }
+      } catch {}
     seen.add(n)
     const current = new Map(record.selected.map((c) => [c.id, c]))
     const consecutive = previous?.n === n - 1
@@ -82,6 +102,13 @@ export function frequency(root, from = 1, to = Number.MAX_SAFE_INTEGER) {
       const row = rows.get(id) ?? { id, count: 0, manual: 0, streak: 0, longest: 0, repeats: 0 }
       Object.assign(row, { name: c.name, category: c.category, always: !!c.always, last: n })
       row.count++
+      row.injected = (row.injected || 0) + Number(!!record.injected)
+      row.committed = (row.committed || 0) + Number(!!result)
+      row.adopted =
+        (row.adopted || 0) +
+        Number(!!result?.usage?.some((x) => x.id === id && x.status === '采用'))
+      row.approved = (row.approved || 0) + Number(feedback[id] === '认可')
+      row.declined = (row.declined || 0) + Number(feedback[id] === '未采用')
       if (c.manual) row.manual++
       const again = consecutive && previous.current.has(id)
       row.streak = again ? row.streak + 1 : 1

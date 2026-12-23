@@ -1,8 +1,9 @@
+import { prepareBrief, rankPrompt } from './brief.js'
 import { createUserMessage, BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { batchInstruction } from './batches.js'
 import { registerWorkbench } from './workbench.js'
 import fs from 'node:fs'
-import { books, plan, hash, body, config, safe } from './core.js'
+import { books, save, pad, hash, body, config, safe } from './core.js'
 import { target } from './route.js'
 import { instruction, sweep, inspect } from './review.js'
 
@@ -24,10 +25,15 @@ async function semanticCall(ctx, session, route, data, lifetime, batch = false) 
   const result = new BlockAssembler()
   for await (const chunk of call.stream({
     ...call.config,
-    system: batch ? batchInstruction : instruction,
+    system: batch === 'rank' ? rankPrompt : batch ? batchInstruction : instruction,
     messages,
     sessionId: session.id,
-    purpose: batch ? 'novel-distillation-batch' : 'novel-distillation-review',
+    purpose:
+      batch === 'rank'
+        ? 'novel-distillation-rank'
+        : batch
+          ? 'novel-distillation-batch'
+          : 'novel-distillation-review',
     signal,
   }))
     result.push(chunk)
@@ -43,10 +49,10 @@ export function apply(ctx) {
   const log = ctx.logger(name),
     active = new Map(),
     sessions = new WeakMap()
-  const channel = registerWorkbench(ctx, sessions, (session, route, data, signal) =>
-    semanticCall(ctx, session, route, data, signal, true),
-  )
   const lifetime = new AbortController()
+  const channel = registerWorkbench(ctx, sessions, (session, route, data, signal, kind = true) =>
+    semanticCall(ctx, session, route, data, AbortSignal.any([signal, lifetime.signal]), kind),
+  )
   let queue = Promise.resolve()
   const warn = () => log.warn('蒸馏插件跳过本次操作，请检查书目录、配置与追踪记录。')
   function schedule(book) {
@@ -75,7 +81,7 @@ export function apply(ctx) {
   // Only poll explicitly activated local books. Revisions can change an earlier chapter.
   const timer = setInterval(() => {
     for (const [root, b] of active) {
-      if (Date.now() - b.time > 3600000 || !books().some((x) => x.root === root)) {
+      if (Date.now() - b.time > 6 * 3600000 || !books().some((x) => x.root === root)) {
         active.delete(root)
         continue
       }
@@ -105,9 +111,18 @@ export function apply(ctx) {
     active.clear()
   })
 
-  function activate(info, match) {
-    const p = plan(match.root, match.n, true)
-    if (!p) return
+  async function activate(info, match) {
+    const p = await prepareBrief(match.root, match.n, (data, signal) =>
+      semanticCall(
+        ctx,
+        info.session,
+        info.route,
+        data,
+        AbortSignal.any([signal, lifetime.signal, info.signal]),
+        'rank',
+      ),
+    )
+    if (!p || info.signal.aborted) return
     let book = active.get(match.root)
     if (!book) {
       book = { root: match.root }
@@ -116,9 +131,22 @@ export function apply(ctx) {
     Object.assign(book, { time: Date.now(), route: info.route, session: info.session })
     info.book = book
     info.n = match.n
-    if (!p.selected.length) return
+    if (!p.selected.length && !p.guidance.includes('本章表达建议')) {
+      save(match.root, 'chapters/' + pad(match.n) + '.json', {
+        ...p,
+        injected: false,
+        time: Date.now(),
+      })
+      return
+    }
     const key = hash(match.root + p.guidance)
     if (info.last === key) return
+    save(match.root, 'chapters/' + pad(match.n) + '.json', {
+      ...p,
+      injected: true,
+      recipient: info.writer ? 'writer' : 'main',
+      time: Date.now(),
+    })
     info.last = key
     return notice(p.guidance)
   }
@@ -152,11 +180,11 @@ export function apply(ctx) {
           const range = channel.begin(session, cwd, text, e.turn)
           if (range) return { ...decision, messages: [...decision.messages, notice(range)] }
         }
-        const info = { session, cwd, route: e.modelSelection, writer }
+        const info = { session, cwd, route: e.modelSelection, writer, signal: e.signal }
         sessions.set(session, info)
         const match = target(registered, cwd, text, writer)
         if (!match) return decision
-        const msg = activate(info, match)
+        const msg = await activate(info, match)
         if (msg) return { ...decision, messages: [...decision.messages, msg] }
       } catch {
         warn()
@@ -195,8 +223,17 @@ export function apply(ctx) {
               info.book.root !== match.root ||
               info.n !== match.n)
           ) {
-            const msg = activate(info, match)
-            if (msg) messages.push(msg)
+            if (command.includes('build_writer_prompt.js')) {
+              const msg = await activate(info, match)
+              if (msg) messages.push(msg)
+            } else {
+              // A commit is too late to inject or reselect writing guidance.
+              const book = active.get(match.root) || { root: match.root }
+              Object.assign(book, { time: Date.now(), route: info.route, session: info.session })
+              active.set(match.root, book)
+              info.book = book
+              info.n = match.n
+            }
           }
         }
         if (info.book && books().some((b) => b.root === info.book.root)) {

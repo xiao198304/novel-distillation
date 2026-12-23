@@ -24,3 +24,35 @@
 ```
 
 每个文件是 JSON 数组。id 使用 1–40 个英文字母、数字、下划线或短横线。category 为 comedy、business、pov 或 dialogue。name 最多 40 个字符，guide 与 check 各最多 220 个字符。keywords 必填，exclude 可选，每组至多 40 项，每词 1–40 个字符。cooldown 可选，0–30 章。always 与 enabled 为可选布尔值，默认分别为 false 和 true。合并后最多 500 张。长度按 JavaScript 字符串长度计算。
+
+## 技法卡 2.0
+
+v0.6.0 继续读取上面的旧卡。新版字段均可选。场景、效果与条件会参与本地匹配。步骤和禁用场景会进入写手提示，额外问题用于复核。正反例留在技法库供作者参考。不要导入含原书长引文的例子。
+
+```json
+[
+  {
+    "schemaVersion": 2,
+    "id": "ND-COM-021",
+    "name": "先按职业惯性回答",
+    "category": "comedy",
+    "subcategory": "信息错位",
+    "keywords": ["问价", "咨询"],
+    "scenes": ["售票窗口"],
+    "effects": ["反差"],
+    "conditions": ["问题有两种合理解释"],
+    "steps": ["员工按业务回答", "顾客纠正宾语", "让实物揭晓误会"],
+    "avoid": ["严重事故"],
+    "exclude": ["伤亡"],
+    "guide": "先让读者相信员工的判断，揭晓后直接切回营业难题。",
+    "check": "最初的误判有业务依据吗？",
+    "checks": ["揭晓后是否又解释了一遍？"],
+    "examples": {"positive": "“能过夜吗？”“没有客房。”“我问的是车。”", "negative": "他发现自己误会了，这很好笑。"},
+    "evidenceLevel": "设计假设",
+    "sources": ["原创练习"],
+    "cooldown": 3
+  }
+]
+```
+
+新版数组 scenes、effects、conditions、steps、avoid、checks 和 sources 每组最多 12 项，每项最多 160 个 JS 字符，在编辑器里每行一项。subcategory、evidenceLevel 各最多 40 字符，examples.positive 和 examples.negative 各最多 360 字符。avoid 是给写手的提醒，需要硬排除时填 exclude。证据强度请人工核实，跨批次合并不会自动判定跨书复现。

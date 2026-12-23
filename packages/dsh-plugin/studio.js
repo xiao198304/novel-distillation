@@ -1,3 +1,4 @@
+import { extended } from './card-schema.js'
 import { signature } from './analysis.js'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -84,7 +85,7 @@ export function clean(input) {
     card.evidence = evidence
   }
   try {
-    return validate([card])[0]
+    return validate([{ ...card, ...extended(input) }])[0]
   } catch {
     throw new StudioError('请检查卡片 ID、分类、关键词、长度及冷却章数')
   }
@@ -161,9 +162,15 @@ export function changeRules(root, n, cfg, rules, q) {
     if (mode === 'pin') {
       const text = outline(root, n)
       check(!item.exclude?.some((w) => text.includes(w)), '本章命中排除词，请检查适用条件')
-      check(pin.length < cfg.profile.maxCards, '已达指定上限，请先取消其他指定')
       check(
-        !active.some((c) => pin.includes(c.id) && c.category === item.category),
+        item.always ||
+          active.filter((c) => pin.includes(c.id) && !c.always).length < cfg.profile.maxCards,
+        '已达指定上限，请先取消其他指定',
+      )
+      check(
+        !active.some(
+          (c) => pin.includes(c.id) && !!c.always === !!item.always && c.category === item.category,
+        ),
         '同类已有指定卡，请先取消原指定',
       )
       pin.push(card)

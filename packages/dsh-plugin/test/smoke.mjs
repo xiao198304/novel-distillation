@@ -26,6 +26,7 @@ const snapshot = JSON.stringify({
   state_revision: 1,
   wordcount_records: { 3: { body_sha256: hash(manuscript) } },
 })
+let ranks = 0
 let seenParent = false,
   seenChild = false,
   reviews = 0,
@@ -35,12 +36,20 @@ const server = http.createServer(async (req, res) => {
   for await (const part of req) raw += part
   const payload = JSON.parse(raw)
   const input = JSON.stringify(payload.messages)
+  const rank = JSON.stringify(payload.system).includes('只读章节技法精排')
+  if (rank) {
+    ranks++
+    assert.ok(!payload.tools?.length)
+  }
   const review = JSON.stringify(payload.system).includes('只读小说编辑')
   const parent = payload.tools?.some((t) => t.name === 'oh_story_role')
   const child = !parent && input.includes('WRITER_REQUEST')
   const task = parent && payload.messages.length === 1
   const correctSelection =
-    input.includes('双重理解') && input.includes('用利益区分声音') && !input.includes('履约与现金')
+    input.includes('SAME_BRIEF') &&
+    input.includes('双重理解') &&
+    input.includes('用利益区分声音') &&
+    !input.includes('履约与现金')
   if (task) seenParent = correctSelection
   if (child) {
     seenChild = correctSelection && input.includes('锁定焦点')
@@ -83,7 +92,28 @@ const server = http.createServer(async (req, res) => {
     index: 0,
     delta: task
       ? { type: 'input_json_delta', partial_json: JSON.stringify(args) }
-      : { type: 'text_delta', text: review ? 'REVIEW_CONFIRMED' : 'OK' },
+      : {
+          type: 'text_delta',
+          text: rank
+            ? JSON.stringify({
+                picks: [{ id: 'COM-01', where: '咨询', why: '误会' }],
+                note: 'SAME_BRIEF',
+              })
+            : review
+              ? JSON.stringify({
+                  issues: [
+                    {
+                      axis: '限知',
+                      status: '疑点',
+                      line: 2,
+                      quote: '他不知道的是',
+                      summary: 'REVIEW_CONFIRMED',
+                    },
+                  ],
+                  usage: [],
+                })
+              : 'OK',
+        },
   })
   send('content_block_stop', { index: 0 })
   send('message_delta', {
@@ -98,6 +128,10 @@ try {
     fs.mkdirSync(path.join(book, sub), { recursive: true })
   fs.writeFileSync(path.join(book, '大纲/细纲_第003章.md'), '### 第3章：退款\n经营 误会')
   run('node', ['cli.js', 'init', book, '--semantic'])
+  fs.writeFileSync(
+    path.join(book, '.novel-distillation/matching.json'),
+    JSON.stringify({ mode: 'smart' }),
+  )
   // Simulate persisted Web settings: force a non-match, omit a keyword match.
   fs.mkdirSync(path.join(book, '.novel-distillation/overrides'))
   fs.writeFileSync(
@@ -132,6 +166,7 @@ try {
   assert.equal(code, 0)
   assert.ok(seenParent, 'missing main-session guidance')
   assert.ok(seenChild, 'missing narrative-writer guidance')
+  assert.equal(ranks, 1)
   assert.equal(reviews, 1)
   assert.equal(fs.readFileSync(prose, 'utf8'), manuscript)
   assert.equal(fs.readFileSync(tracking, 'utf8'), snapshot)

@@ -1,3 +1,6 @@
+import { inspectBrief, prepareBrief, editBrief } from './brief.js'
+import { feedback, feedbackPath } from './assessment.js'
+import { review } from './review.js'
 import { createScheduler, combine } from './batches.js'
 import { indexOf, rebuild, transfers, limit } from './materials.js'
 import { frequency, similarities } from './analysis.js'
@@ -27,11 +30,13 @@ import {
 
 function catalog() {
   const home = bookHome()
-  return fs.existsSync(home) ? validate(JSON.parse(read(home, 'library.json') || '[]')) : []
+  return fs.existsSync(home)
+    ? validate(JSON.parse(read(home, 'library.json', 8 * 1024 * 1024) || '[]'))
+    : []
 }
 function fits(value) {
-  if (Buffer.byteLength(JSON.stringify(value, null, 2) + '\n') > 1024 * 1024)
-    throw new StudioError('配置超过 1 MiB，请减少候选数量或缩短证据')
+  if (Buffer.byteLength(JSON.stringify(value, null, 2) + '\n') > 8 * 1024 * 1024)
+    throw new StudioError('配置超过 8 MiB，请减少候选数量或缩短证据')
   return value
 }
 
@@ -114,6 +119,11 @@ function reports(root, n, text, digest, requested) {
     keys,
     key,
     md,
+    reportHash,
+    usage: structured ? (data.usage ?? []) : [],
+    feedback: structured
+      ? JSON.parse(read(root, folder + '/' + feedbackPath(n, key, reportHash)) || '{}')
+      : {},
     revision: hash(reportHash + JSON.stringify(decisions)),
     live,
     mode: structured ? data.mode : 'legacy',
@@ -174,6 +184,10 @@ export function view(cwd, active, q = {}, write = false, runtime) {
       throw new StudioError('无效统计区间')
     return frequency(root, start, end)
   }
+  if (!write && q.queueOnly === '1') {
+    const queue = runtime.scheduler.snapshot(root)
+    return { id, queue: queue.revision === q.since && queue.active ? null : queue }
+  }
   const records = state(root),
     chapters = chapterList(root, records)
   const n = Number(q.n || current || chapters.at(-1) || 1)
@@ -185,6 +199,47 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     revision = hash(JSON.stringify([cfg.version, cfg.prefs, global]))
   if (write) {
     if (q.book !== id || !q.n) throw Error('缺少项目')
+    const route = runtime?.route
+    function confirmModel() {
+      if (!route?.provider || !route.model || q.model !== route.provider + '/' + route.model)
+        throw new StudioError('模型已变化，请刷新确认')
+    }
+    if (q.action === 'mode' || q.action === 'brief') {
+      if (q.mode === 'smart') confirmModel()
+      editBrief(root, n, q)
+      return { ok: true }
+    }
+    if (q.action === 'generate') {
+      const { brief, applied } = inspectBrief(root, n)
+      if (brief.locked || q.revision !== brief.revision) throw new StudioError('指导单已锁定或变更')
+      if (applied.mode === 'smart') confirmModel()
+      return prepareBrief(
+        root,
+        n,
+        (data, signal) => runtime.invoke(runtime.session, route, data, signal, 'rank'),
+        true,
+      ).then(() => ({ ok: true }))
+    }
+    if (q.action === 'feedback') {
+      feedback(root, n, q)
+      return { ok: true }
+    }
+    if (q.action === 'recheck') {
+      if (q.semantic === true) confirmModel()
+      if (!records[n]?.body_sha256 || records[n].body_sha256 !== q.digest)
+        throw new StudioError('请先确认正文已提交并刷新')
+      return review(root, n, {
+        manual: true,
+        semantic:
+          q.semantic === true
+            ? (data) =>
+                runtime.invoke(runtime.session, route, data, AbortSignal.timeout(90000), false)
+            : undefined,
+      }).then((out) => {
+        if (!out) throw new StudioError('复核未保存，请核对正文、追踪版本和书目状态')
+        return { ok: true }
+      })
+    }
     if (q.action === 'queue')
       return runtime.scheduler.command(root, q, runtime.session, runtime.route)
     if (q.action === 'combine') {
@@ -239,7 +294,7 @@ export function view(cwd, active, q = {}, write = false, runtime) {
         r.revision !== q.revision ||
         !Number.isInteger(q.index) ||
         !r.issues[q.index] ||
-        !['已阅', '有意为之', '待查看'].includes(q.status)
+        !['已阅', '有意为之', '待查看', '已确认', '误报', '忽略本次'].includes(q.status)
       )
         throw Error('报告已更新')
       save(root, r.marks, { ...r.decisions, [q.index]: q.status })
@@ -247,7 +302,8 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     return { ok: true }
   }
   const excluded = (q.skip || '').split(',').filter(Boolean)
-  const preview = plan(root, n, false, excluded)
+  const currentBrief = cfg.profile.enabled ? inspectBrief(root, n) : null
+  const preview = excluded.length ? plan(root, n, false, excluded) : currentBrief?.applied
   const snapshot = JSON.parse(read(root, folder + '/chapters/' + pad(n) + '.json') || 'null')
   const text = body(root, n),
     digest = records[n]?.body_sha256
@@ -303,6 +359,8 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     rules,
     ruleRevision,
     max: cfg.profile.maxCards,
+    brief: currentBrief?.brief,
+    digest,
     preview,
     snapshot,
     outline: outline(root, n).slice(0, 4000),
@@ -380,6 +438,7 @@ export function registerWorkbench(ctx, sessions, invoke) {
                   transfers: uploads,
                   session,
                   scheduler,
+                  invoke,
                   route: agent.model?.current?.(),
                 },
               )
