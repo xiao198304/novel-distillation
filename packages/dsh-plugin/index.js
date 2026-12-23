@@ -1,3 +1,4 @@
+import { prompts } from './synthesis.js'
 import { prepareBrief, rankPrompt } from './brief.js'
 import { createUserMessage, BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { batchInstruction } from './batches.js'
@@ -25,11 +26,13 @@ async function semanticCall(ctx, session, route, data, lifetime, batch = false) 
   const result = new BlockAssembler()
   for await (const chunk of call.stream({
     ...call.config,
-    system: batch === 'rank' ? rankPrompt : batch ? batchInstruction : instruction,
+    system:
+      prompts[batch] ?? (batch === 'rank' ? rankPrompt : batch ? batchInstruction : instruction),
     messages,
     sessionId: session.id,
-    purpose:
-      batch === 'rank'
+    purpose: prompts[batch]
+      ? 'novel-distillation-' + batch
+      : batch === 'rank'
         ? 'novel-distillation-rank'
         : batch
           ? 'novel-distillation-batch'

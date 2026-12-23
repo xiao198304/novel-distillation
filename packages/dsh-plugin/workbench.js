@@ -1,3 +1,4 @@
+import { researchEngine } from './research.js'
 import { inspectBrief, prepareBrief, editBrief } from './brief.js'
 import { feedback, feedbackPath } from './assessment.js'
 import { review } from './review.js'
@@ -177,6 +178,10 @@ export function view(cwd, active, q = {}, write = false, runtime) {
   const root = book.root,
     id = hash(root),
     current = active?.book?.root === root ? active.n : null
+  if (q.action === 'research') {
+    if (!q.book || q.book !== id) throw new StudioError('请选择已登记书目')
+    return runtime.research.dispatch(cwd, root, q, write, runtime)
+  }
   if (!write && q.stats === '1') {
     const start = Number(q.from || 1),
       end = Number(q.to || Number.MAX_SAFE_INTEGER)
@@ -373,6 +378,8 @@ export function view(cwd, active, q = {}, write = false, runtime) {
   }
 }
 export function registerWorkbench(ctx, sessions, invoke) {
+  const research = researchEngine(invoke, stage)
+  ctx.effect(() => () => research.dispose())
   const scheduler = createScheduler({ invoke, catalog })
   ctx.effect(() => () => scheduler.dispose())
   const channel = returnChannel(stage),
@@ -438,6 +445,7 @@ export function registerWorkbench(ctx, sessions, invoke) {
                   transfers: uploads,
                   session,
                   scheduler,
+                  research,
                   invoke,
                   route: agent.model?.current?.(),
                 },

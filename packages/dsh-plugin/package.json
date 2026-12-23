@@ -1,6 +1,6 @@
 {
   "name": "@xiao198304/dsh-novel-distillation",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Chapter-aware writing cards and read-only reviews for Oh Story on DeepSeek Harness",
   "license": "MIT",
   "repository": {

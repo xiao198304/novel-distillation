@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
     const groups = [
       ['创作辅助', 2, 3],
       ['蒸馏中心', 0, 6, 4],
+      ['研究中心', 7, 8, 9, 10, 11],
       ['技法库', 1],
       ['效果分析', 5],
     ]
@@ -43,7 +44,7 @@ window.__ModuleLoader__.load({
 .nd2 p,.nd2 pre{margin:8px 0;white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}.nd2 textarea{width:100%;height:150px}
 .nd2 .tag{font-size:12px;border-radius:5px;padding:2px 7px;background:color-mix(in srgb,#5086ee 12%,transparent);color:var(--blue)}
 .nd2 .notice{padding:10px 14px;background:color-mix(in srgb,orange 14%,transparent)}
-.nd2 .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}.nd2 .field{display:grid;gap:4px;align-content:start}.nd2 .field input{width:100%;height:38px;min-width:0}.nd2 .field textarea{height:110px;min-height:100px}.nd2 .drop{display:block;border:1px dashed var(--blue);border-radius:8px;padding:14px;margin:8px 0;cursor:pointer;color:var(--blue)}.nd2 .drop input{display:block;width:100%;height:auto;margin-top:8px}.nd2 .feedback{background:var(--dsw-alias-bg-base,#fff);position:sticky;top:0;z-index:2;padding:8px 16px;border-bottom:1px solid var(--line)}
+.nd2 .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}.nd2 .field{display:grid;gap:4px;align-content:start}.nd2 .field textarea.short{height:38px;min-height:38px;resize:vertical;line-height:24px}.nd2 .field input{width:100%;height:38px;min-width:0}.nd2 .field textarea{height:110px;min-height:100px}.nd2 .drop{display:block;border:1px dashed var(--blue);border-radius:8px;padding:14px;margin:8px 0;cursor:pointer;color:var(--blue)}.nd2 .drop input{display:block;width:100%;height:auto;margin-top:8px}.nd2 .feedback{background:var(--dsw-alias-bg-base,#fff);position:sticky;top:0;z-index:2;padding:8px 16px;border-bottom:1px solid var(--line)}
 @container(max-width:820px){.nd2 .fields{grid-template-columns:1fr}.nd2 .grid{display:block}.nd2 .grid>div,.nd2 .head{padding:12px}.nd2 nav{padding:4px}.nd2 .list{max-height:140px;overflow:auto}.nd2 .side{border-block:1px solid var(--line)}.nd2 nav button{padding:5px;font-size:12px}}
 `
     const div = (className, ...children) => h('div', { className }, ...children)
@@ -68,6 +69,553 @@ window.__ModuleLoader__.load({
         ),
       )
     }
+    function Research({ sid, d, page, go }) {
+      const [data, set] = useState(null),
+        [project, choose] = useState(''),
+        [message, tell] = useState(''),
+        [tick, refresh] = useState(0),
+        [busy, setBusy] = useState(false),
+        [filter, filterBy] = useState({}),
+        [form, change] = useState({
+          first: '1',
+          last: '',
+          size: '5',
+          kind: '原文',
+          objective: '研究喜剧机制、经营循环、限知视角和对白，比较同类场景，找出反例与迁移边界。',
+        }),
+        [focus, open] = useState(null),
+        [live, progress] = useState(null)
+      const url = new URL('api/novel-distillation/view', document.baseURI)
+      async function request(args = {}, post = false, signal) {
+        const input = {
+          sessionId: sid,
+          action: 'research',
+          book: d.id,
+          project: project || data?.p?.id || '',
+          ...args,
+        }
+        const u = new URL(url)
+        u.search = new URLSearchParams(post ? { sessionId: sid } : input)
+        const res = await fetch(
+          u,
+          post
+            ? {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(input),
+              }
+            : { signal, cache: 'no-store' },
+        )
+        const out = await res.json()
+        if (!res.ok) throw Error(out.error || '请求失败')
+        return out
+      }
+      useEffect(() => {
+        const ctrl = new AbortController()
+        let timer
+        async function load() {
+          try {
+            const v = await request(filter, false, ctrl.signal)
+            if (ctrl.signal.aborted) return
+            set(v)
+            progress(null)
+            if (v.p && !project) {
+              choose(v.p.id)
+              return
+            }
+            if (['运行中', '暂停中'].includes(v.p?.state)) {
+              const poll = async () => {
+                try {
+                  const now = await request({ op: 'progress', project: v.p.id }, false, ctrl.signal)
+                  if (ctrl.signal.aborted) return
+                  progress(now)
+                  if (['运行中', '暂停中'].includes(now.state)) timer = setTimeout(poll, 1500)
+                  else refresh((i) => i + 1)
+                } catch {
+                  if (!ctrl.signal.aborted) tell('进度读取失败，请刷新')
+                }
+              }
+              timer = setTimeout(poll, 1200)
+            }
+          } catch (e) {
+            if (!ctrl.signal.aborted) tell(e.message)
+          }
+        }
+        load()
+        return () => {
+          ctrl.abort()
+          clearTimeout(timer)
+        }
+      }, [project, filter, tick])
+      function switchTo(id) {
+        choose(id)
+        filterBy({})
+        open(null)
+        set(null)
+        tell('')
+      }
+      async function send(op, args = {}) {
+        if (busy) return
+        setBusy(true)
+        try {
+          const result = await request(
+            { op, revision: data?.revision, model: d.model, ...args },
+            true,
+          )
+          if (result.project) switchTo(result.project)
+          if (op === 'mark') open(null)
+          tell(
+            op === 'stage'
+              ? result.skipped?.length
+                ? '已存在相同技法'
+                : '已送至当前书的候选审核区，尚未启用'
+              : '已保存',
+          )
+          refresh((i) => i + 1)
+        } catch (e) {
+          tell(e.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      async function download(format) {
+        try {
+          const result = await request({ op: 'export', format })
+          const bytes = Uint8Array.from(atob(result.base64), (c) => c.charCodeAt(0))
+          const link = document.createElement('a')
+          link.href = URL.createObjectURL(new Blob([bytes]))
+          link.download = result.name
+          link.click()
+          setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+        } catch (e) {
+          tell(e.message)
+        }
+      }
+      const field = (key, label, type = 'text') =>
+        h(
+          'label',
+          { className: 'field' },
+          label,
+          h(type === 'number' ? 'input' : 'textarea', {
+            value: form[key] ?? '',
+            className: type === 'text' ? 'short' : '',
+            placeholder: label,
+            type: type === 'number' ? 'number' : undefined,
+            onChange: (e) => {
+              change({ ...form, [key]: e.target.value })
+            },
+          }),
+        )
+      const control = (label, value, options, onChange) =>
+        h(
+          'label',
+          { className: 'field' },
+          label,
+          h(
+            'select',
+            { value, onChange: (e) => onChange(e.target.value) },
+            ...options.map(([id, name]) => h('option', { value: id }, name)),
+          ),
+        )
+      const pairs = (a) => a.map((x) => [x, x])
+      const p = data?.p,
+        info = live || p
+      const left = div(
+        '',
+        title('全局研究项目'),
+        btn('刷新研究', () => refresh((i) => i + 1), 'flat'),
+        ...(data?.list || []).map((x) =>
+          div(
+            'bar',
+            btn(x.title, () => switchTo(x.id), p?.id === x.id ? 'on' : 'flat'),
+          ),
+        ),
+        title('新建研究'),
+        field('projectName', '项目名称'),
+        field('objective', '研究目标', 'area'),
+        btn(
+          '创建项目',
+          () => send('create', { title: form.projectName, objective: form.objective }),
+          'primary',
+        ),
+        small('同一 DSH 用户的各登记书目共享研究库。仅添加有权研究的材料。'),
+      )
+      const feedback =
+        message &&
+        div(
+          'notice',
+          message,
+          btn('关闭', () => tell(''), 'flat'),
+        )
+      const layout = (main, right) =>
+        div(
+          'grid',
+          div('side', left),
+          div('', feedback, busy && para('正在处理…'), main),
+          div('side', right),
+        )
+      if (!p)
+        return layout(para(data ? '先创建项目，再添加本书素材或已有拆文。' : '读取研究库…'), null)
+      const running = ['运行中', '暂停中'].includes(info.state)
+      const right = div(
+        '',
+        title('综合任务'),
+        tag(info.state),
+        para(info.step || p.error || '按作品增量计算'),
+        h('progress', {
+          value: live ? info.done : data.total - data.left,
+          max: data.total || 1,
+          style: { width: '100%' },
+        }),
+        para(
+          (live ? info.done : data.total - data.left) +
+            ' / ' +
+            data.total +
+            ' 步 · 累计 ' +
+            info.calls +
+            ' 次调用',
+        ),
+        running
+          ? btn('暂停研究', () => send('pause'))
+          : div(
+              '',
+              para(
+                '待处理 ' + data.left + ' 步 · 估计输入约 ' + data.estimate + ' 字符（不含指令）',
+              ),
+              field('budget', '本轮最多调用次数（留空按剩余步骤）', 'number'),
+              data.left > 0 &&
+                btn(
+                  p.state === '失败'
+                    ? '重试并继续'
+                    : p.state === '已暂停'
+                      ? '恢复研究'
+                      : '开始研究',
+                  () => {
+                    const budget = Number(form.budget || data.left)
+                    if (
+                      window.confirm(
+                        '向 ' +
+                          d.model +
+                          ' 发送本项目所选章节、目标及观察，最多 ' +
+                          Math.min(budget, data.left) +
+                          ' 次插件调用，可能消耗额度。关闭网页后仍会运行，继续？',
+                      )
+                    )
+                      send('start', { budget })
+                  },
+                  'primary',
+                ),
+              p.works.length > 0 &&
+                h(
+                  'details',
+                  null,
+                  h('summary', null, '重新综合'),
+                  ...[
+                    ['cluster', '从跨批归纳开始'],
+                    ['book', '从单书报告开始'],
+                    ['author', '仅作者画像'],
+                    ['compare', '仅多书对比'],
+                  ].map(([type, label]) =>
+                    btn(
+                      label,
+                      () => {
+                        if (window.confirm('使该阶段和后续依赖的报告失效？之后需手动启动。'))
+                          send('redo', { type })
+                      },
+                      'flat',
+                    ),
+                  ),
+                ),
+            ),
+        title('导出当前成果'),
+        div(
+          'bar',
+          ...['md', 'csv', 'json', 'zip'].map((k) => btn(k.toUpperCase(), () => download(k))),
+        ),
+        small('报告、证据、技法卡或完整成果包，均不打包原文文件。'),
+      )
+      const options =
+        form.kind === '原文'
+          ? d.materials.map((m) => [m.id, m.name])
+          : data.libs.map((l) => [l.id, l.label])
+      const entries = p.works.map((w) => [w.id, w.title])
+      const types = ['支持', '反例', '变体', '失败', '不确定', '不可判断']
+      const openEvidence = async (x) => {
+        try {
+          open({ ...x, ...(await request({ op: 'locate', id: x.id })) })
+        } catch (e) {
+          tell(e.message)
+        }
+      }
+      const filterField = (k, label, values) =>
+        control(label, filter[k] || '', [['', '全部'], ...values], (v) =>
+          filterBy({ ...filter, [k]: v, offset: 0 }),
+        )
+      const start = filter.offset || 0
+      if (page === 11)
+        return layout(
+          div(
+            '',
+            title('证据库 · ' + data.count + ' / ' + data.all),
+            div(
+              'fields',
+              filterField('work', '作品', entries),
+              filterField(
+                'author',
+                '作者',
+                pairs([...new Set(p.works.map((w) => w.author).filter(Boolean))]),
+              ),
+              filterField('axis', '专项', Object.entries(labels)),
+              filterField('kind', '类型', pairs(types)),
+              filterField('status', '审核', pairs(['待核对', '确认', '排除'])),
+              field('scene', '场景关键词'),
+              div(
+                'bar',
+                btn('查场景', () => filterBy({ ...filter, scene: form.scene || '', offset: 0 })),
+                btn('清空筛选', () => {
+                  filterBy({})
+                  open(null)
+                  change({ ...form, scene: '' })
+                }),
+              ),
+            ),
+            focus &&
+              div(
+                'card',
+                title(focus.title + ' · ' + focus.id),
+                small('高亮行为证据，行号从本章起算'),
+                ...focus.lines.map((l) => h(l.hit ? 'blockquote' : 'p', null, l.n + '　' + l.text)),
+                h(
+                  'label',
+                  { className: 'field' },
+                  '独立事件名（同书同名仅计一次）',
+                  h('textarea', {
+                    className: 'short',
+                    value: focus.event,
+                    onChange: (e) => open({ ...focus, event: e.target.value }),
+                  }),
+                ),
+                control('证据类型', focus.kind, pairs(types), (kind) => open({ ...focus, kind })),
+                div(
+                  'bar',
+                  ...['确认', '排除', '待核对'].map((status) =>
+                    btn(status, () => {
+                      if (window.confirm('保存并使关联综合报告失效？逐批观察会保留。'))
+                        send('mark', { id: focus.id, kind: focus.kind, event: focus.event, status })
+                    }),
+                  ),
+                  btn('收起原文', () => open(null), 'flat'),
+                ),
+              ),
+            ...data.rows.map((x) =>
+              div(
+                'card',
+                tag(x.kind),
+                tag(x.status),
+                small(
+                  x.id +
+                    ' · ' +
+                    x.title +
+                    ' · ' +
+                    x.source +
+                    ' · 序号 ' +
+                    x.chapter +
+                    ' · 行 ' +
+                    x.line +
+                    '–' +
+                    x.end,
+                ),
+                title(x.scene + ' · ' + x.mechanism),
+                para(x.fact),
+                x.alternative && small('其他解释 · ' + x.alternative),
+                btn('定位与审核', () => openEvidence(x), 'flat'),
+              ),
+            ),
+            div(
+              'bar',
+              start > 0 && btn('上一页', () => filterBy({ ...filter, offset: start - 20 })),
+              start + 20 < data.count &&
+                btn('下一页', () => filterBy({ ...filter, offset: start + 20 })),
+            ),
+          ),
+          right,
+        )
+      if (page !== 7) {
+        const reports = data.reports.filter(
+          (r) => r.type === { 8: 'book', 9: 'author', 10: 'compare' }[page],
+        )
+        return layout(
+          div(
+            '',
+            title(p.title),
+            small('计数按同书独立事件去重，样本数量不代表写作效果。'),
+            page === 10 &&
+              div(
+                '',
+                div(
+                  'bar',
+                  field('scene', '比较场景'),
+                  btn('比较', () => filterBy({ scene: form.scene || '' })),
+                ),
+                ...data.stats.map((x) =>
+                  div(
+                    'card',
+                    title(p.works.find((w) => w.id === x.id).title),
+                    div(
+                      'bar',
+                      ...Object.values(labels).map((label, i) => tag(label + ' ' + x.axes[i])),
+                    ),
+                  ),
+                ),
+                small('场景筛选只影响上方计数，下方是已选范围的综合结论。'),
+              ),
+            !reports.length &&
+              para(
+                '暂无对应报告。作者画像需要填写作者，多书对比需要至少两本作品。证据修改后请重新启动。',
+              ),
+            ...reports.map((r) =>
+              div(
+                '',
+                h('h2', null, r.label),
+                r.samples &&
+                  para(
+                    r.samples === 1
+                      ? '仅有一部作品，暂按单书观察解读。'
+                      : '作者样本 · ' + r.samples + ' 部作品',
+                  ),
+                small(r.model + ' · ' + r.key.slice(0, 12)),
+                quote(r.summary),
+                ...r.items.map((x) =>
+                  div(
+                    'card',
+                    tag(labels[x.card.category]),
+                    tag(x.stats.level),
+                    title(x.card.name),
+                    para(x.card.guide),
+                    x.card.steps?.length > 0 && para(x.card.steps.join(' → ')),
+                    x.variants.length > 0 && para('变体 · ' + x.variants.join('、')),
+                    x.card.avoid?.length > 0 && para('避免 · ' + x.card.avoid.join('、')),
+                    small('检查 · ' + x.card.check),
+                    para(
+                      x.stats.events +
+                        ' 个支持事件 · ' +
+                        x.stats.works +
+                        ' 部作品 · ' +
+                        x.stats.authors +
+                        ' 位已知作者 · ' +
+                        x.stats.counters +
+                        ' 条反例或失败记录',
+                    ),
+                    h(
+                      'details',
+                      null,
+                      h('summary', null, '关联证据 ' + x.ids.length),
+                      ...x.ids.map((id) =>
+                        btn(
+                          id,
+                          () => {
+                            filterBy({ ref: id })
+                            open(null)
+                            go(11)
+                          },
+                          'flat',
+                        ),
+                      ),
+                    ),
+                    x.stats.events > 0 &&
+                      btn('送入本书候选', () => send('stage', { card: x.card.id }), 'primary'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          right,
+        )
+      }
+      return layout(
+        div(
+          '',
+          h('h2', null, p.title),
+          para(p.objective),
+          tag(p.works.length + ' 部作品'),
+          tag(data.all + ' 条观察'),
+          ...p.works.map((w) =>
+            div(
+              'card',
+              title(w.title + ' · ' + (w.author || '作者未知')),
+              small(w.kind + ' · ' + w.name + ' · ' + w.digest.slice(0, 10)),
+              para(
+                '序号 ' +
+                  w.first +
+                  '–' +
+                  w.last +
+                  ' / ' +
+                  w.total +
+                  ' · 每批 ' +
+                  w.size +
+                  ' 章 · ' +
+                  w.tags,
+              ),
+              btn(
+                '移出项目',
+                () => {
+                  if (window.confirm('移出当前项目？保留全局副本及研究缓存。'))
+                    send('remove', { work: w.id })
+                },
+                'flat',
+              ),
+            ),
+          ),
+          title('登记作品'),
+          div(
+            'fields',
+            control('来源方式', form.kind, pairs(['原文', '拆文摘要', '索引原文']), (kind) =>
+              change({ ...form, kind, material: '' }),
+            ),
+            control('研究素材', form.material || options[0]?.[0] || '', options, (material) =>
+              change({ ...form, material }),
+            ),
+            field('title', '作品名称'),
+            field('author', '作者（未知留空）'),
+            field('tags', '题材、平台、时期'),
+            field('size', '每批章数', 'number'),
+            field('first', '起始序号', 'number'),
+            field('last', '结束序号（留空至末章）', 'number'),
+          ),
+          !options.length
+            ? para('请先在蒸馏中心上传素材，或准备拆文库。')
+            : btn(
+                '登记到研究库',
+                () => {
+                  const replace = p.works.some(
+                    (w) =>
+                      w.title === form.title?.trim() && w.author === (form.author || '').trim(),
+                  )
+                  if (
+                    window.confirm(
+                      (replace ? '替换该作品的范围和版本。' : '') +
+                        '会将所选文件或摘要合集完整复制到全局研究库，供同一 DSH 用户跨书研究。确认有权使用并继续？',
+                    )
+                  )
+                    send('add', {
+                      title: form.title,
+                      author: form.author || '',
+                      tags: form.tags || '',
+                      kind: form.kind,
+                      material: form.material || options[0][0],
+                      replace,
+                      first: Number(form.first),
+                      last: Number(form.last),
+                      size: Number(form.size),
+                    })
+                },
+                'primary',
+              ),
+        ),
+        right,
+      )
+    }
+
     function apply(c) {
       const inject = (sid) => ({ sid })
       function Panel({ sid }) {
@@ -1598,6 +2146,11 @@ window.__ModuleLoader__.load({
               '候选审核 ' + d.candidates.length,
               '频率分析',
               '批量任务',
+              '研究项目',
+              '单书综合',
+              '作者画像',
+              '多书对比',
+              '证据库',
             ].map(
               (s, i) =>
                 groups.find((g) => g.includes(page)).includes(i) &&
@@ -1638,7 +2191,9 @@ window.__ModuleLoader__.load({
             ),
           draft && draft.book === d.id
             ? editor()
-            : [materials, cards, matching, reviews, importer, statsPage, queuePage][page](),
+            : page >= 7
+              ? h(Research, { key: d.id, sid, d, page, go })
+              : [materials, cards, matching, reviews, importer, statsPage, queuePage][page](),
         )
       }
       c.effect(
