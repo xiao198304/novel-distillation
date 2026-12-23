@@ -1,3 +1,4 @@
+import { createScheduler, combine } from './batches.js'
 import { indexOf, rebuild, transfers, limit } from './materials.js'
 import { frequency, similarities } from './analysis.js'
 import { returnChannel } from './returns.js'
@@ -184,6 +185,21 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     revision = hash(JSON.stringify([cfg.version, cfg.prefs, global]))
   if (write) {
     if (q.book !== id || !q.n) throw Error('缺少项目')
+    if (q.action === 'queue')
+      return runtime.scheduler.command(root, q, runtime.session, runtime.route)
+    if (q.action === 'combine') {
+      if (revision !== q.revision) throw new StudioError('候选有变动，请刷新')
+      const pending = cfg.prefs.candidates || [],
+        a = pending.find((x) => x.id === q.card),
+        b = pending.find((x) => x.id === q.other)
+      if (!a || !b || a === b || a.category !== b.category)
+        throw new StudioError('请选择同类的两张待审卡')
+      cfg.prefs.candidates = pending
+        .filter((x) => x !== b)
+        .map((x) => (x === a ? combine(a, b) : x))
+      save(root, 'library.json', fits(cfg.prefs))
+      return { ok: true }
+    }
     if (q.action === 'upload')
       return runtime
         ? runtime.transfers.append(root, runtime.session.id, q)
@@ -278,7 +294,12 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     index: idx
       ? { digest: idx.digest, fallback: idx.fallback, titles: idx.entries.map((e) => e.title) }
       : null,
-    task: runtime?.channel.status(runtime.session, root),
+    queue: runtime?.scheduler?.snapshot(root),
+    model:
+      runtime?.route?.provider && runtime.route.model
+        ? runtime.route.provider + '/' + runtime.route.model
+        : null,
+    task: runtime?.channel?.status(runtime.session, root),
     rules,
     ruleRevision,
     max: cfg.profile.maxCards,
@@ -293,7 +314,9 @@ export function view(cwd, active, q = {}, write = false, runtime) {
     excerpt,
   }
 }
-export function registerWorkbench(ctx, sessions) {
+export function registerWorkbench(ctx, sessions, invoke) {
+  const scheduler = createScheduler({ invoke, catalog })
+  ctx.effect(() => () => scheduler.dispose())
   const channel = returnChannel(stage),
     uploads = transfers()
   ctx.effect(() => () => uploads.dispose())
@@ -352,7 +375,13 @@ export function registerWorkbench(ctx, sessions) {
                 sessions.get(session),
                 payload,
                 write,
-                { channel, transfers: uploads, session },
+                {
+                  channel,
+                  transfers: uploads,
+                  session,
+                  scheduler,
+                  route: agent.model?.current?.(),
+                },
               )
               return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
             } catch (e) {

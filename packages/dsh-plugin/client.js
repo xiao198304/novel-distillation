@@ -72,6 +72,8 @@ window.__ModuleLoader__.load({
           [from, setFrom] = useState(''),
           [to, setTo] = useState(''),
           [results, setStats] = useState(null),
+          [batchSize, setBatchSize] = useState('5'),
+          [retries, setRetries] = useState('1'),
           [objective, aim] = useState('重点提取喜剧机制、商业经营循环、贴近式限知和人物对白。')
         const url = new URL('api/novel-distillation/view', document.baseURI)
         url.search = new URLSearchParams({ sessionId: sid, ...q })
@@ -94,14 +96,14 @@ window.__ModuleLoader__.load({
                 fail('无法读取，请检查书目登记、素材大小和配置。')
               }
             }
-            if (!ctrl.signal.aborted) timer = setTimeout(load, 4000)
+            if (!ctrl.signal.aborted) timer = setTimeout(load, page === 6 ? 1500 : 4000)
           }
           load()
           return () => {
             ctrl.abort()
             clearTimeout(timer)
           }
-        }, [sid, q])
+        }, [sid, q, page])
         async function write(args, changes = {}) {
           try {
             const r = await fetch(url, {
@@ -410,6 +412,20 @@ window.__ModuleLoader__.load({
                       para(near.guide),
                       para(near.check),
                       small('请核对差异后选择编辑、驳回或通过。'),
+                      d.candidates.some((x) => x.id === near.id) &&
+                        btn('合并到当前候选', () => {
+                          if (
+                            window.confirm(
+                              '保留当前卡的指导、检查项及限制，合并两卡关键词与证据（各最多 40 项），移除另一张候选？',
+                            )
+                          )
+                            write({
+                              action: 'combine',
+                              revision: d.revision,
+                              card: a.id,
+                              other: near.id,
+                            })
+                        }),
                     ),
                   title('写作指导'),
                   quote(a.guide),
@@ -544,6 +560,169 @@ window.__ModuleLoader__.load({
             }
           }
         }
+        const queueAction = (op, params = {}) =>
+          write({ action: 'queue', op, queueRevision: d.queue.revision, ...params }, { book: d.id })
+        function queuePage() {
+          const { jobs, active } = d.queue
+          const work = jobs.filter((j) => j.state !== 'done')
+          const first = work[0]
+          const remaining = work.reduce((s, j) => s + j.parts.length - j.done, 0)
+          const maxCalls = work.reduce((s, j) => s + (j.parts.length - j.done) * (1 + j.retries), 0)
+          const status = {
+            ready: '待运行',
+            running: '运行中',
+            pausing: '暂停中',
+            paused: '已暂停',
+            failed: '失败',
+            done: '已完成',
+          }
+          const start = () => {
+            if (
+              window.confirm(
+                '确认将「' +
+                  bookName +
+                  '」队列中 ' +
+                  work.length +
+                  ' 个任务的所选正文与研究目标发送给 ' +
+                  d.model +
+                  '？剩余 ' +
+                  remaining +
+                  ' 批，本次含自动重试最多 ' +
+                  maxCalls +
+                  ' 次插件调用，可能消耗额度。关闭浏览器仍会运行。',
+              )
+            )
+              queueAction('start', { model: d.model })
+          }
+          const count = (job, key) => job.parts.reduce((s, p) => s + (p[key] || 0), 0)
+          function row(j, index) {
+            const percent = Math.floor((j.done * 100) / j.parts.length)
+            return div(
+              'card',
+              div(
+                'bar',
+                tag(status[j.state]),
+                h('strong', null, index + 1 + ' · ' + j.name),
+                small('序号 ' + j.first + '–' + j.last),
+              ),
+              para(j.objective),
+              small(
+                '每批至多 ' +
+                  j.size +
+                  ' 章 · 自动重试 ' +
+                  j.retries +
+                  ' 次' +
+                  (j.model ? ' · ' + j.model : ''),
+              ),
+              div(
+                'bar',
+                h('progress', {
+                  max: j.parts.length,
+                  value: j.done,
+                  style: { width: '65%', height: 12, accentColor: '#2861cc' },
+                }),
+                h('strong', null, j.done + ' / ' + j.parts.length + ' 批 · ' + percent + '%'),
+              ),
+              para(
+                '新增 ' +
+                  count(j, 'added') +
+                  ' · 合并 ' +
+                  count(j, 'merged') +
+                  ' · 跳过 ' +
+                  count(j, 'skipped') +
+                  ' · 请求 ' +
+                  count(j, 'attempts') +
+                  ' 次',
+              ),
+              j.error && div('notice', j.error),
+              j.parts[j.done] &&
+                para(
+                  '第 ' +
+                    (j.done + 1) +
+                    ' 批 · 序号 ' +
+                    j.parts[j.done].first +
+                    '–' +
+                    j.parts[j.done].last,
+                ),
+              h(
+                'details',
+                null,
+                h('summary', null, '批次明细'),
+                ...j.parts.map((p, i) =>
+                  para(
+                    i +
+                      1 +
+                      ' · ' +
+                      p.first +
+                      '–' +
+                      p.last +
+                      ' · ' +
+                      (i < j.done
+                        ? '完成，新增 ' + p.added + '，合并 ' + p.merged
+                        : i === j.done
+                          ? status[j.state]
+                          : '待运行') +
+                      ' · 请求 ' +
+                      p.attempts +
+                      ' 次' +
+                      (p.reason ? ' · ' + p.reason : ''),
+                  ),
+                ),
+              ),
+              !active &&
+                btn(
+                  '移除任务',
+                  () => {
+                    if (
+                      window.confirm(
+                        '移除「' + j.name + '」任务及未入库缓存？不会删除素材或已入库的卡片。',
+                      )
+                    )
+                      queueAction('remove', { id: j.id })
+                  },
+                  'flat',
+                ),
+            )
+          }
+          return grid(
+            div(
+              '',
+              title('任务队列'),
+              para('本书 ' + jobs.length + ' 个任务'),
+              para('剩余 ' + remaining + ' 批'),
+              btn('添加任务', () => go(0)),
+              btn('候选审核', () => go(4), 'flat'),
+            ),
+            div(
+              '',
+              h('h2', null, '批量蒸馏'),
+              !jobs.length && para('从蒸馏素材选择范围、填写目标，再加入队列。'),
+              ...jobs.map(row),
+            ),
+            div(
+              '',
+              title('运行控制'),
+              para(active ? first?.model : d.model || '未取得原生模型，请检查会话'),
+              active
+                ? first?.state === 'pausing'
+                  ? tag('等待本批结束')
+                  : btn('暂停队列', () => queueAction('pause', { id: first.id }), 'primary')
+                : first &&
+                    d.model &&
+                    btn(
+                      first.state === 'failed'
+                        ? '重试并继续'
+                        : first.state === 'paused'
+                          ? '恢复队列'
+                          : '启动队列',
+                      start,
+                      'primary',
+                    ),
+              para('按任务顺序逐批调用模型。自动重试用尽后停在失败批次。暂停会等待当前请求结束。'),
+              small('每次启动前确认模型与范围。服务重启后手动续跑。结果只进入候选审核区。'),
+            ),
+          )
+        }
         function rangeControls() {
           const material = d.materials.find((x) => x.name === d.material)?.id
           if (!material) return null
@@ -581,6 +760,30 @@ window.__ModuleLoader__.load({
             first <= last &&
             last <= count &&
             last - first < 30
+          const rangeOK =
+            Number.isInteger(first) &&
+            Number.isInteger(last) &&
+            first > 0 &&
+            first <= last &&
+            last <= count
+          async function enqueue() {
+            if (!rangeOK) {
+              tell('请核对起止序号')
+              return
+            }
+            if (
+              await queueAction('add', {
+                material,
+                version: idx.digest,
+                first,
+                last,
+                size: Number(batchSize),
+                retries: Number(retries),
+                objective,
+              })
+            )
+              go(6)
+          }
           async function prepare() {
             if (!ready) {
               tell('请选择 1–30 个连续章节')
@@ -611,7 +814,7 @@ window.__ModuleLoader__.load({
               title(idx.fallback ? '未识别章名 · 全文一段' : '已识别 ' + count + ' 章'),
               refresh,
             ),
-            small('按文件顺序编号，非书中章号。每次最多 30 章、48000 字符。'),
+            small('按文件顺序编号。单次对话和每一批最多 30 章、48000 字符。'),
             div('fields', field('first', '起始序号'), field('last', '结束序号')),
             ready
               ? div(
@@ -619,9 +822,53 @@ window.__ModuleLoader__.load({
                   small('范围核对'),
                   ...idx.titles.slice(first - 1, last).map((t, i) => para(first + i + ' · ' + t)),
                 )
-              : para('请核对范围'),
-            btn('准备蒸馏草稿', prepare, 'primary'),
-            small(' 在当前对话确认发送。回复将自动进入候选区。'),
+              : rangeOK
+                ? para(
+                    idx.titles[first - 1] +
+                      ' 至 ' +
+                      idx.titles[last - 1] +
+                      '，共 ' +
+                      (last - first + 1) +
+                      ' 章，请使用批量任务。',
+                  )
+                : para('请核对范围'),
+            ready && btn('准备蒸馏草稿', prepare, 'primary'),
+            ready && small(' 在当前对话确认发送。回复将自动进入候选区。'),
+            title('批量任务'),
+            div(
+              'fields',
+              h(
+                'label',
+                { className: 'field' },
+                '每批章数',
+                h('input', {
+                  type: 'number',
+                  min: 1,
+                  max: 30,
+                  value: batchSize,
+                  onChange: (e) => setBatchSize(e.target.value),
+                }),
+              ),
+              div(
+                'field',
+                '失败自动重试',
+                select(
+                  retries,
+                  [
+                    ['0', '不重试'],
+                    ['1', '1 次'],
+                    ['2', '2 次'],
+                  ],
+                  setRetries,
+                ),
+              ),
+            ),
+            para('使用当前蒸馏目标。加入队列不调用模型，启动前可查看实际分批。'),
+            div(
+              'bar',
+              btn('加入队列', enqueue, 'primary'),
+              btn('查看队列', () => go(6)),
+            ),
             h(
               'details',
               null,
@@ -1097,6 +1344,7 @@ window.__ModuleLoader__.load({
               '复核报告',
               '候选审核 ' + d.candidates.length,
               '频率分析',
+              '批量任务',
             ].map((s, i) =>
               btn(
                 s,
@@ -1105,7 +1353,7 @@ window.__ModuleLoader__.load({
                   go(i)
                   tell('')
                   edit(null)
-                  if (i === 4) patch({ book: d.id, n: d.n })
+                  if (i === 4 || i === 6) patch({ book: d.id, n: d.n })
                 },
                 page === i ? 'on' : '',
               ),
@@ -1135,7 +1383,7 @@ window.__ModuleLoader__.load({
             ),
           draft && draft.book === d.id
             ? editor()
-            : [materials, cards, matching, reviews, importer, statsPage][page](),
+            : [materials, cards, matching, reviews, importer, statsPage, queuePage][page](),
         )
       }
       c.effect(

@@ -1,4 +1,5 @@
 import { createUserMessage, BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { batchInstruction } from './batches.js'
 import { registerWorkbench } from './workbench.js'
 import fs from 'node:fs'
 import { books, plan, hash, body, config, safe } from './core.js'
@@ -13,20 +14,20 @@ const notice = (text) =>
     content: [{ type: 'text', text }],
   })
 
-async function semanticCall(ctx, session, route, data, lifetime) {
+async function semanticCall(ctx, session, route, data, lifetime, batch = false) {
   const signal = AbortSignal.any([lifetime, AbortSignal.timeout(90000)])
   const call = await ctx.llm.prepareCall(
-    { provider: route.provider, model: route.model, maxTokens: 2400 },
+    { provider: route.provider, model: route.model, maxTokens: batch ? 4096 : 2400 },
     signal,
   )
   const messages = [notice(JSON.stringify(data))]
   const result = new BlockAssembler()
   for await (const chunk of call.stream({
     ...call.config,
-    system: instruction,
+    system: batch ? batchInstruction : instruction,
     messages,
     sessionId: session.id,
-    purpose: 'novel-distillation-review',
+    purpose: batch ? 'novel-distillation-batch' : 'novel-distillation-review',
     signal,
   }))
     result.push(chunk)
@@ -42,7 +43,9 @@ export function apply(ctx) {
   const log = ctx.logger(name),
     active = new Map(),
     sessions = new WeakMap()
-  const channel = registerWorkbench(ctx, sessions)
+  const channel = registerWorkbench(ctx, sessions, (session, route, data, signal) =>
+    semanticCall(ctx, session, route, data, signal, true),
+  )
   const lifetime = new AbortController()
   let queue = Promise.resolve()
   const warn = () => log.warn('蒸馏插件跳过本次操作，请检查书目录、配置与追踪记录。')

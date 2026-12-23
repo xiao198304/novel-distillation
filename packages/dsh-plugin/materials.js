@@ -11,7 +11,7 @@ const stamp = (file) => {
 }
 const meta = (name) => 'indexes/' + hash(name) + '.json'
 const location = (root, name) => safe(root, folder + '/materials/' + name)
-function resolveName(root, id) {
+export function resolveName(root, id) {
   const dir = safe(root, folder + '/materials')
   const name = fs
     .readdirSync(dir, { withFileTypes: true })
@@ -27,6 +27,8 @@ export async function scan(file) {
   const entries = [],
     decoder = new TextDecoder('utf-8', { fatal: true }),
     digest = createHash('sha256')
+  let units = 0,
+    lineStart = 0
   let offset = 0,
     start = 0,
     nonempty = false,
@@ -43,7 +45,7 @@ export async function scan(file) {
       const title = line.toString('utf8', 0, length).trim()
       if (title.length <= 140 && heading.test(title)) {
         check(entries.length < 30000, '分章超过 30000 条，请拆分素材')
-        entries.push({ title, offset: start })
+        entries.push({ title, offset: start, unitOffset: lineStart })
       }
     }
     length = 0
@@ -62,12 +64,15 @@ export async function scan(file) {
     let from = 0
     for (let i = 0; i < chunk.length; i++) {
       const b = chunk[i]
+      // Each leading byte starts one UTF-16 unit, or two for astral characters.
+      if ((b & 0xc0) !== 0x80) units += b >= 0xf0 ? 2 : 1
       if (b !== 10 && b !== 13) continue
       add(chunk, from, i)
       if (!(previousCR && i === from && b === 10)) finish()
       previousCR = b === 13
       from = i + 1
       start = offset + from
+      lineStart = units
     }
     if (from < chunk.length) {
       previousCR = false
@@ -84,7 +89,11 @@ export async function scan(file) {
   finish()
   check(stamp(file) === before, '素材已变动，请重新分章')
   const fallback = !entries.length
-  if (fallback) entries.push({ title: '全文（未识别章节标题）', offset: 0 })
+  if (fallback) entries.push({ title: '全文（未识别章节标题）', offset: 0, unitOffset: 0 })
+  for (let i = 0; i < entries.length; i++) {
+    entries[i].chars = (entries[i + 1]?.unitOffset ?? units) - entries[i].unitOffset
+    delete entries[i].unitOffset
+  }
   return { entries, fallback, bytes: offset, digest: digest.digest('hex'), stamp: before }
 }
 function store(root, name, index) {
@@ -177,7 +186,7 @@ export function transfers() {
       const rel = folder + '/materials/.' + key + '.part'
       fs.mkdirSync(path.dirname(dst), { recursive: true })
       fs.writeFileSync(safe(root, rel), '', { flag: 'wx', mode: 0o600 })
-      pending.set(key, { root, sid, name, rel, size, offset: 0 })
+      pending.set(key, { root, sid, name, rel, size, offset: 0, unitOffset: 0 })
     }
     const item = pending.get(key)
     check(
