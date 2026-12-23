@@ -1,6 +1,8 @@
 # novel-distillation · 网文技法蒸馏
 
-从小说场景提炼写作技法，输出带章段依据的技法卡和可交给 [Oh-Story](https://github.com/zenstory-ai/oh-story) 的创作建议。可独立使用。
+从中文网文章节中拆解**喜剧机制、商业经营循环、第三人称贴近式限知和人物对白**。每张技法卡都标注章段依据、适用条件和原创示例，可直接用于写作，也可整理成交接稿，供 [Oh-Story](https://github.com/zenstory-ai/oh-story) 排纲和写作。
+
+An independent Agent Skill for analyzing Chinese web fiction and turning scene-level evidence into practical writing guides.
 
 **[查看原创示例](references/example.md) · [阅读核心指令](SKILL.md) · [查看交接模板](references/handoff.md)**
 
@@ -47,3 +49,7 @@ python3 scripts/inspect_text.py 样本.txt
 ```
 
 脚本输出文件摘要、候选章界行号和非空白正文字符数，不联网。请人工核对章界。技法分析由智能体完成，使用外部模型前请确认语料可交给该服务。不要将原书、未公开稿件或私人笔记提交到公开仓库。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。Copyright © 2026 xiao198304.
