@@ -1,10 +1,27 @@
+import { publish } from './workbench.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { enroll, bookHome, hash, folder, save, safe, validate, config, plan, books } from './core.js'
+import {
+  enroll,
+  bookHome,
+  hash,
+  folder,
+  save,
+  safe,
+  validate,
+  config,
+  plan,
+  books,
+} from './core.js'
 import { baseline, review } from './review.js'
 
 async function main([command, book, arg]) {
-  if (!book) throw Error('node cli.js init|status|import|preview|review|retry|disable 书目录 [参数]')
+  if (!book)
+    throw Error(
+      'node cli.js init|status|import|preview|review|retry|disable 书目录 [参数] 或 node cli.js library-add 文件',
+    )
+  if (command === 'library-add')
+    return '全局卡库共 ' + publish(JSON.parse(fs.readFileSync(book, 'utf8'))) + ' 张'
   const root = fs.realpathSync(book)
   if (!fs.statSync(root).isDirectory()) throw Error('需要书目录')
   const home = bookHome(),

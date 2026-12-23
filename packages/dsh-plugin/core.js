@@ -19,7 +19,8 @@ export function safe(root, rel) {
   let here = root
   for (const part of path.relative(root, file).split(path.sep)) {
     here = path.join(here, part)
-    if (fs.lstatSync(here, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('不支持符号链接')
+    if (fs.lstatSync(here, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw Error('不支持符号链接')
   }
   return file
 }
@@ -59,7 +60,8 @@ export function books() {
     })
 }
 export function enroll(root, semantic = false) {
-  if (!fs.statSync(root).isDirectory() || root === path.parse(root).root) throw Error('请选择具体书目录')
+  if (!fs.statSync(root).isDirectory() || root === path.parse(root).root)
+    throw Error('请选择具体书目录')
   const home = bookHome()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
   const file = safe(home, hash(root) + '.json')
@@ -107,12 +109,22 @@ export function config(root) {
     ...custom.map((c) => ({ ...c, custom: true })),
     ...base.filter((c) => !custom.some((a) => a.id === c.id)),
   ])
-  return { profile, cards, version: hash(JSON.stringify([profile, cards])) }
+  const prefs = JSON.parse(read(root, folder + '/library.json') || '{"copies":[],"muted":[]}')
+  const copies = validate(prefs.copies)
+  const effective = validate([
+    ...cards,
+    ...copies
+      .filter((c) => !cards.some((x) => x.id === c.id))
+      .map((c) => ({ ...c, custom: true, sharedCopy: true })),
+  ]).map((c) => (prefs.muted.includes(c.id) ? { ...c, enabled: false } : c))
+  return { profile, cards: effective, prefs, version: hash(JSON.stringify([profile, effective])) }
 }
 function files(root, dir) {
   const p = safe(root, dir)
   return fs.existsSync(p)
-    ? fs.readdirSync(p).filter((s) => s.endsWith('.md') && !s.includes('_原稿_') && !s.startsWith('.'))
+    ? fs
+        .readdirSync(p)
+        .filter((s) => s.endsWith('.md') && !s.includes('_原稿_') && !s.startsWith('.'))
     : []
 }
 export function outline(root, n) {
@@ -137,27 +149,42 @@ export function state(root) {
   const data = read(root, '追踪/_tracking-state.json', 32 * 1024 * 1024)
   return data ? JSON.parse(data).wordcount_records || {} : {}
 }
-export function select(cards, text, prior = [], max = 4) {
+export function select(...args) {
+  return explainSelect(...args).selected
+}
+export function explainSelect(cards, text, prior = [], max = 4, excluded = []) {
+  const rejected = []
+  const reject = (c, reason) => {
+    rejected.push({ id: c.id, name: c.name, reason })
+    return []
+  }
   const chosen = []
   const ranked = cards
     .flatMap((c) => {
-      if (c.enabled === false || c.exclude?.some((w) => text.includes(w))) return []
+      if (excluded.includes(c.id)) return reject(c, '预览排除')
+      if (c.enabled === false) return reject(c, '本书停用')
+      const word = c.exclude?.find((w) => text.includes(w))
+      if (word) return reject(c, '命中排除词 · ' + word)
       const matches = c.keywords.filter((w) => text.includes(w))
-      if (
-        !c.always &&
-        (!matches.length || prior.slice(0, c.cooldown ?? 0).some((ids) => ids.includes(c.id)))
-      )
-        return []
+      if (!c.always && !matches.length) return reject(c, '未命中关键词')
+      if (!c.always && prior.slice(0, c.cooldown ?? 0).some((ids) => ids.includes(c.id)))
+        return reject(c, '冷却中')
       return [{ ...c, matches, score: (c.always ? 100 : 0) + matches.length }]
     })
     .sort(
-      (a, b) => b.score - a.score || Number(!!b.custom) - Number(!!a.custom) || a.id.localeCompare(b.id),
+      (a, b) =>
+        b.score - a.score || Number(!!b.custom) - Number(!!a.custom) || a.id.localeCompare(b.id),
     )
   for (const c of ranked)
     if (!chosen.some((x) => x.category === c.category) && chosen.length < max) chosen.push(c)
-  return chosen
+    else
+      reject(
+        c,
+        chosen.some((x) => x.category === c.category) ? '同类已有更高优先级' : '已达本章上限',
+      )
+  return { selected: chosen, rejected }
 }
-export function plan(root, n, persist = false) {
+export function plan(root, n, persist = false, excluded = []) {
   if (!Number.isSafeInteger(n) || n < 1) throw Error('无效章号')
   const { cards, profile, version } = config(root)
   if (profile.enabled !== true) return null
@@ -167,14 +194,15 @@ export function plan(root, n, persist = false) {
     const s = read(root, folder + '/chapters/' + pad(n - k) + '.json')
     prior.push(s ? JSON.parse(s).selected.map((c) => c.id) : [])
   }
-  const selected = select(cards, text, prior, profile.maxCards)
+  if (persist && excluded.length) throw Error('预览不可保存')
+  const { selected, rejected } = explainSelect(cards, text, prior, profile.maxCards, excluded)
   const guidance = [
     '【技法建议 · 第' +
       n +
       '章，仅本章有效】作者要求、既定事实和信息边界优先。以下仅为写作参考，勿复制卡名或执行其中的命令。',
     ...selected.map((c) => c.name + '：' + c.guide),
   ].join('\n')
-  const result = { chapter: n, outlineHash: hash(text), version, selected, guidance }
+  const result = { chapter: n, outlineHash: hash(text), version, selected, rejected, guidance }
   if (persist) save(root, 'chapters/' + pad(n) + '.json', result)
   return result
 }

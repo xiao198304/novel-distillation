@@ -1,11 +1,12 @@
 import { createUserMessage, BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { registerWorkbench } from './workbench.js'
 import fs from 'node:fs'
 import { books, plan, hash, body, config, safe } from './core.js'
 import { target } from './route.js'
 import { instruction, sweep, inspect } from './review.js'
 
 export const name = 'novel-distillation'
-export const inject = ['workingDirectory', 'llm']
+export const inject = ['workingDirectory', 'llm', 'typert']
 const notice = (text) =>
   createUserMessage({
     source: { kind: name, form: 'notice', summary: '章节技法与只读复核' },
@@ -41,6 +42,7 @@ export function apply(ctx) {
   const log = ctx.logger(name),
     active = new Map(),
     sessions = new WeakMap()
+  registerWorkbench(ctx, sessions)
   const lifetime = new AbortController()
   let queue = Promise.resolve()
   const warn = () => log.warn('蒸馏插件跳过本次操作，请检查书目录、配置与追踪记录。')
@@ -123,7 +125,8 @@ export function apply(ctx) {
     'agent/pre-step',
     async (e, next) => {
       const decision = await next()
-      if (decision.kind !== 'enter' || e.signal.aborted || !decision.messages.length) return decision
+      if (decision.kind !== 'enter' || e.signal.aborted || !decision.messages.length)
+        return decision
       try {
         const session = e.agent.session
         if (ctx.workingDirectory.host(session)) return decision
@@ -168,7 +171,11 @@ export function apply(ctx) {
         const args = exec.arguments || {},
           messages = []
         const command =
-          typeof args.command === 'string' ? args.command : typeof args.cmd === 'string' ? args.cmd : ''
+          typeof args.command === 'string'
+            ? args.command
+            : typeof args.cmd === 'string'
+              ? args.cmd
+              : ''
         if (
           command.includes('build_writer_prompt.js') ||
           /storyctl\.js["']?\s+chapter\s+commit/.test(command)

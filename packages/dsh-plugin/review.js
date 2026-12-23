@@ -1,6 +1,9 @@
 import { read, save, body, state, hash, pad, folder, plan, config, outline } from './core.js'
 
 export function inspect(text) {
+  return findings(text).map((x) => x.summary)
+}
+export function findings(text) {
   const lines = text.split(/\r?\n/)
   const issues = []
   const checks = [
@@ -16,13 +19,22 @@ export function inspect(text) {
   ]
   for (const [axis, re, tip] of checks) {
     const hits = lines.flatMap((s, i) => (re.test(s) ? [i + 1] : []))
-    if (hits.length) issues.push(axis + ' · 第 ' + hits.slice(0, 8).join('、') + ' 行 · ' + tip)
+    if (hits.length)
+      issues.push({
+        axis,
+        lines: hits.slice(0, 8),
+        summary: axis + ' · 第 ' + hits.slice(0, 8).join('、') + ' 行 · ' + tip,
+      })
   }
   const seen = new Map()
   for (const [i, s] of lines.entries()) {
     if (s.trim().length < 18) continue
     if (seen.has(s)) {
-      issues.push('重复段落 · 第 ' + seen.get(s) + '、' + (i + 1) + ' 行')
+      issues.push({
+        axis: '重复段落',
+        lines: [seen.get(s), i + 1],
+        summary: '重复段落 · 第 ' + seen.get(s) + '、' + (i + 1) + ' 行',
+      })
       break
     }
     seen.set(s, i + 1)
@@ -47,9 +59,11 @@ export async function review(root, n, { semantic, manual = false, signal } = {})
   const selected = read(root, folder + '/chapters/' + pad(n) + '.json')
   const cardPlan = selected ? JSON.parse(selected) : plan(root, n)
   const actualOutline = outline(root, n)
-  const stale = cardPlan.outlineHash !== hash(actualOutline) || cardPlan.version !== config(root).version
+  const stale =
+    cardPlan.outlineHash !== hash(actualOutline) || cardPlan.version !== config(root).version
   const checks = cardPlan.selected.map((c) => c.id + ' · ' + c.check)
   const notes = inspect(text)
+  let mode = semantic ? 'fallback' : 'local'
   let result = '未启用独立模型。以下仅为规则扫描，不能判断实际喜剧效果或人物动机。'
   if (semantic) {
     try {
@@ -62,6 +76,7 @@ export async function review(root, n, { semantic, manual = false, signal } = {})
       }
       const response = await semantic(data)
       if (!response?.trim()) throw Error('empty')
+      mode = 'semantic'
       result = '只读模型意见（请自行核对）\n\n' + response.slice(0, 12000).replace(/[<>[\]]/g, '')
     } catch {
       result =
@@ -87,6 +102,12 @@ export async function review(root, n, { semantic, manual = false, signal } = {})
       '## 语义复核',
       result,
     ].join('\n\n') + '\n'
+  save(root, 'reviews/' + key + '.json', {
+    digest,
+    mode,
+    reportHash: hash(md),
+    issues: findings(text),
+  })
   save(root, report, md)
   return folder + '/' + report
 }

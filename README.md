@@ -83,7 +83,7 @@ npx -y @deepseek-ai/dsh@0.3.0-rc.4 web --no-open
 
 ## DSH 增强插件
 
-**v0.1.0 · 辅助模式**。已有小说工作台的用户先按上文第 1 步更新仓库。仅使用 Skill 的用户可以跳到下方的手动交接流程。插件与 `@oh-story/dsh` 分别安装，不修改对方源码，不新增工作台按钮。
+**v0.2.0 · 侧栏与全屏工作台 · 辅助模式**。已有小说工作台的用户先按上文第 1 步更新仓库。仅使用 Skill 的用户可以跳到下方的手动交接流程。插件与 `@oh-story/dsh` 分别安装，不修改对方源码，通过 DSH 原生会话入口打开。已有 0.1.0 用户见下方升级步骤。
 
 | 选择 | 写前 | 写后 |
 | --- | --- | --- |
@@ -107,6 +107,28 @@ npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 \
 ```
 
 保留本地 tgz，profile 会引用它。若使用独立 profile，请把安装和启动的 profile 一起替换。首次安装插件后重启对应 Web 服务。直接启动可运行 `npx -y @deepseek-ai/dsh@0.3.0-rc.4 web --no-open`。若使用 systemd，只重启已有服务。pnpm 可能提示 peer 依赖，由运行时提供 DSH 库，仍需检查启动日志是否出现 `failed to import` 或 `did not activate`。
+
+### 从 v0.1.0 升级到 v0.2.0
+
+先结束写作任务，确认使用运行 Web 的 Linux 账号和同一套 `DSH_HOME`。以下按用户级安装、默认 web profile 举例。保留旧 tgz 便于回退。**只更新 Git 仓库不会更新已安装的插件**。
+
+```bash
+ND="${DSH_HOME:-$HOME/.dsh}/skills/novel-distillation"
+PKGS="${DSH_HOME:-$HOME/.dsh}/local-packages"
+CLI="$ND/packages/dsh-plugin/cli.js"
+BOOK="$HOME/创作工作区/长篇/星期天游乐园"
+git -C "$ND" pull --ff-only &&
+mkdir -p "$PKGS" &&
+TGZ="$(cd "$ND/packages/dsh-plugin" && npm pack --silent --pack-destination "$PKGS")" &&
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 \
+  dsh plugin --profile web add "$PKGS/$TGZ" &&
+node -p "require('${DSH_HOME:-$HOME/.dsh}/profiles/web/node_modules/@xiao198304/dsh-novel-distillation/package.json').version" &&
+node "$CLI" status "$BOOK"
+```
+
+重启现有 Web 服务并刷新浏览器。使用 systemd 管理时，例如服务名为 `dsh-fomoon-web.service`，运行 `sudo systemctl restart dsh-fomoon-web.service`。直接启动的用户请先结束旧进程，再运行 A 节启动命令。不要让两套进程同时复核同一本书。
+
+检查版本为 `0.2.0`，已有书的 registration 非空。**已登记的书跳过 B 节初始化**。原来的基础卡、动态卡、复核模式、游标和选卡记录继续使用。旧报告没有结构化行号时显示 Markdown 原文，可按 D 节重跑。回退时用 A 节同一条 add 命令安装保留的 0.1.0 tgz 并重启，旧版不识别新增的本书启停设置及全局卡副本。
 
 ### B. 每本书只初始化一次
 
@@ -172,6 +194,42 @@ npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 \
   dsh plugin --profile web remove @xiao198304/dsh-novel-distillation
 ```
 
+### E. 使用侧栏和全屏工作台
+
+![DSH Web 全屏工作台，使用测试书演示章节匹配](assets/workbench.png)
+
+1. 在 DSH Web 选择具体书目录或包含该书的上级工作区。进入已有会话，或发出第一条消息建立会话。点会话顶部 **蒸馏**。面板右上角使用 DSH 自带的全屏、还原和收起按钮。窄屏按单列操作。
+2. **章节匹配** 默认跟随本会话识别到的写作任务。多本书未能唯一定位时手选书目，单书无写作上下文时预览可识别的末章。点章节或输入章号回车可单独查看，点「跟随写作会话」恢复。手动查看不会改变 Oh-Story 的目标章。
+3. 点卡名查看指导、检查项、命中条件和冷却期。「其余候选」解释落选原因。「本章排除」及「恢复」只模拟当前预览。展开「最近选卡快照」查看当时的选择。旧快照可能没有落选原因。需要实际停用时到「技法卡」点「本书停用」，后续选卡生效。
+4. **复核报告** 在打开面板时约每 4 秒更新一次。面板轮询只读取结果，自动复核由 D 节的写作和提交触发。规则线索展示原始行号和相应摘录，模型意见见完整报告。可切换正文哈希版本。正文变化后旧报告停止展示对应摘录，不能标记或一键讨论旧稿。
+5. 对单项标记「已阅」「有意为之」或恢复「待查看」。决定保存在书内 `.novel-distillation/decisions/`，只针对该份报告。选择「讨论此项」或「交给对话讨论」准备当前会话的草稿。已有草稿时保留原文，并在面板中展示新内容供手动复制。所有草稿均需自行确认发送。
+
+**例如**，在有第 3 章细纲的书中提交「创作第3章，游客追问雨天退票，园长误会了游客的意思」。选卡看的是细纲，确保细纲中有「退票」「误会」等词。检查经营卡与喜剧卡的命中解释，再等 Oh-Story 提交该章，查看「复核报告」。选卡时不会把素材全文发给模型。
+
+### F. 从素材到全局卡库
+
+第一版通过本地文件添加素材，当前 DSH 对话负责蒸馏。把有权使用的 UTF-8 TXT 或 Markdown 复制到对应书的素材目录。只列出顶层普通文件，每份最多 16 MiB，预览前 2400 个字符。文件较长时按章节拆分，发送前确认模型供应商和素材使用权限。
+
+```bash
+mkdir -p "$BOOK/.novel-distillation/materials"
+cp -n "$HOME/参考资料/雨天退票.txt" "$BOOK/.novel-distillation/materials/"
+```
+
+打开「蒸馏素材」，选中作品，填写本次研究目标。例如「只研究第 1 至 3 章如何把退票误会转成经营压力，列出证据和适用边界」。点「准备蒸馏草稿」，检查后发送。对话返回候选 JSON 和证据，插件不会自动发布。若模型无权读取文件，手动提供允许分析的节选。
+
+确认后，将需要跨书使用的卡片按[卡片规范](references/dsh-cards.md)整理成纯 JSON 数组，另存为 `$HOME/候选技法卡.json`，去掉代码围栏、原文及敏感信息。执行以下命令追加到当前 DSH 用户的全局库。
+
+```bash
+node "$CLI" library-add "$HOME/候选技法卡.json"
+```
+
+- 全局库位于 `${DSH_HOME:-$HOME/.dsh}/novel-distillation/library.json`。同一用户的已登记书都能浏览。重复 ID 拒绝追加。建议使用独立 ID，如 `PARK-BIZ-007`，与本书卡同 ID 时优先展示本书卡。
+- 在目标书「技法卡」按分类查找「全局待启用」，点「本书启用」，再预览匹配。每本书分别选择。首次启用将副本存到书内 `.novel-distillation/library.json`，全局文件以后变化不会自动改动已启用副本。更新技法可发布新 ID，停用旧卡后启用新卡。
+- 本书独有的技法继续按 C 节管理。源文件中明确设置 `enabled: false` 的卡须先修改源文件。每个卡库文件限制 1 MiB，合并后最多 500 张。
+- 只在可信的本地单用户工作区启用。不要把素材、登记文件、决定或复核报告提交到公开仓库。工作台不使用后台蒸馏 Agent，不自动发送消息，也不改正文。
+
+**排查**。没有入口时检查是否已建立会话、插件版本和 Web profile，重启后强制刷新。看不到书时检查 `status`、运行账号和工作区路径。面板保存失败时先刷新再操作，避免覆盖另一台设备的新状态。没有报告时先确认写作已被识别、该章已正式提交、正文未在提交后改变。旧章可手动执行 D 节的 review 命令。
+
 ### 测试与边界
 
 在仓库的 `packages/dsh-plugin` 目录执行 `npm test` 运行离线测试。集成测试需要 npm 网络和空闲的本机 19842 端口，可运行下方命令。它会创建临时 profile、打包安装两个插件、启动真实 DSH headless，用本地模拟模型和模拟追踪提交验证主会话、写手注入及报告，结束后清理。
@@ -182,7 +240,7 @@ npm test
 npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 node test/smoke.mjs
 ```
 
-测试环境为 Debian 13、Node.js 24.24.0、DSH 0.3.0-rc.4、oh-story-dsh 0.1.35。Web 验证限于插件共存及认证访问。未实测商业模型审稿质量或远程执行主机。插件直接在 DSH 所在机器读写书内文件，不支持切换到另一台执行主机。
+测试环境为 Debian 13、Node.js 24.24.0、DSH 0.3.0-rc.4、oh-story-dsh 0.1.35。Web 使用 Chromium、真实 DSH 与 Oh-Story、临时书目录和本地模拟模型联调，覆盖会话识别、侧栏与全屏、卡片启停、storyctl 提交后的报告刷新及草稿保留。未实测商业模型审稿质量或远程执行主机。插件直接在 DSH 所在机器读写书内文件，不支持切换到另一台执行主机。
 
 ## 与 oh-story-dsh 配合（纯 Skill 手动流程）
 
