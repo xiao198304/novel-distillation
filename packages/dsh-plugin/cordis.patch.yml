@@ -1,0 +1,3 @@
+- insert:
+    - id: novel-distillation
+      name: '@xiao198304/dsh-novel-distillation'

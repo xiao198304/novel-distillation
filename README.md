@@ -4,7 +4,7 @@
 
 An independent Agent Skill for analyzing Chinese web fiction and turning scene-level evidence into practical writing guides.
 
-**[查看原创示例](references/example.md) · [阅读核心指令](SKILL.md) · [查看交接模板](references/handoff.md)**
+**[安装 DSH 增强插件](#dsh-增强插件) · [查看原创示例](references/example.md) · [阅读核心指令](SKILL.md) · [查看交接模板](references/handoff.md)**
 
 | 专项 | 拆解时问什么 | 写作时检查什么 |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ An independent Agent Skill for analyzing Chinese web fiction and turning scene-l
 
 ## Ubuntu 安装与使用
 
-**已有 DSH 和小说工作台，直接做第 1、3 步。** `novel-distillation` 是文件型 Skill，交给 DSH 发现。`@oh-story/dsh` 是给 Web 界面增加创作工作台的插件，通过 `dsh plugin` 安装。单独拆书无需安装工作台。
+**已有 DSH 和小说工作台，纯 Skill 模式只做第 1、3 步。需要自动选卡和复核，另见 [增强插件](#dsh-增强插件)。** `novel-distillation` 是文件型 Skill，交给 DSH 发现。`@oh-story/dsh` 是给 Web 界面增加创作工作台的插件，通过 `dsh plugin` 安装。单独拆书无需安装工作台。
 
 ### 1. 安装 Skill
 
@@ -81,9 +81,112 @@ npx -y @deepseek-ai/dsh@0.3.0-rc.4 web --no-open
 
 核对路径和样本细节。大爷递出 12 元，原文未确认收款或交付。若只得到泛泛的写作建议，先排查技能加载。
 
-## 与 oh-story-dsh 配合
+## DSH 增强插件
 
-两者在同一个工作区通过 Markdown 交接。小说工作台管理作品，蒸馏结果需在写作指令中显式指定。不会自动新增蒸馏按钮或改写作品设定。
+**v0.1.0 · 辅助模式**。已有小说工作台的用户先按上文第 1 步更新仓库。仅使用 Skill 的用户可以跳到下方的手动交接流程。插件与 `@oh-story/dsh` 分别安装，不修改对方源码，不新增工作台按钮。
+
+| 选择 | 写前 | 写后 |
+| --- | --- | --- |
+| 纯 Skill | 自己指定交接稿 | 对话中按需复核 |
+| 插件默认 | 按书、章和细纲自动选卡，发给主会话及写手 | 自动本地扫描，报告标行号，不额外请求审稿模型 |
+| 插件 + `--semantic` | 同上 | 另用当前 DSH 原生模型请求四项语义审稿，失败保留本地结果 |
+
+三个模式都不要求用分数决定是否继续写。插件只写自己的配置、选卡记录和报告，**不会修改正文、细纲、设定或追踪文件**。原有 Oh-Story 写作、修订及检查照常执行。
+
+### A. 从源码安装到 Web
+
+适用于本机 Ubuntu 或在 Ubuntu VPS 上运行 DSH Web 的同一 Linux 账号。先确认上面的 DSH 版本、`DSH_HOME`、Node.js 和工作台配置。本插件未发布到 npm。下面用完整的仓库打包，安装到已有的 `web` profile。项目级 Skill 用户将第一行改为本仓库的绝对路径。
+
+```bash
+ND="${DSH_HOME:-$HOME/.dsh}/skills/novel-distillation"
+PKGS="${DSH_HOME:-$HOME/.dsh}/local-packages"
+mkdir -p "$PKGS" &&
+TGZ="$(cd "$ND/packages/dsh-plugin" && npm pack --silent --pack-destination "$PKGS")" &&
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 \
+  dsh plugin --profile web add "$PKGS/$TGZ"
+```
+
+保留本地 tgz，profile 会引用它。若使用独立 profile，请把安装和启动的 profile 一起替换。首次安装插件后重启对应 Web 服务。直接启动可运行 `npx -y @deepseek-ai/dsh@0.3.0-rc.4 web --no-open`。若使用 systemd，只重启已有服务。pnpm 可能提示 peer 依赖，由运行时提供 DSH 库，仍需检查启动日志是否出现 `failed to import` 或 `did not activate`。
+
+### B. 每本书只初始化一次
+
+把 BOOK 改成包含 `大纲/`、`正文/`、`追踪/` 的具体书目录。若重新打开终端，重新设置 ND、CLI 和 BOOK。仅为可信本地工作区启用。
+
+```bash
+ND="${DSH_HOME:-$HOME/.dsh}/skills/novel-distillation"
+CLI="$ND/packages/dsh-plugin/cli.js"
+BOOK="$HOME/创作工作区/长篇/星期天游乐园"
+node "$CLI" init "$BOOK"
+node "$CLI" status "$BOOK"
+node "$CLI" preview "$BOOK" 3
+```
+
+默认登记在用户的 `$DSH_HOME/novel-distillation/`（未设置时为 `~/.dsh/novel-distillation/`），登记信息包含本机书目录，请勿发布。初始化会将已有提交作为基线，不批量审查旧章节。预览只显示匹配的技法、命中词和指导，不占用冷却周期。
+
+**可选模型复核**。默认只在本地运行规则检查，无法判断包袱是否成立等语义问题。若允许将该书变更章节的正文、细纲片段和检查问题发给当前写作会话的模型供应商，并接受额外额度消耗，可在首次初始化时直接使用 `node "$CLI" init "$BOOK" --semantic`。已经登记后切换如下。
+
+```bash
+node "$CLI" disable "$BOOK" && node "$CLI" init "$BOOK" --semantic
+```
+
+回到本地模式用同一命令去掉 `--semantic`。不需要把 API Key 写入书目录。模型请求通过 DSH 的 `ctx.llm.prepareCall` 发出，不带改稿工具。每次限时 90 秒、最多 2400 输出 token。正文超过 24000 个 JS 字符、模型报错或仅支持外部 Agent 时回退为规则报告。模型供应商和额度以实际会话为准。
+
+### C. 导入自己的蒸馏成果
+
+初始化会放入 [四张基础卡](packages/dsh-plugin/cards.json)。插件写前会重新读取书目录下的 `.novel-distillation/技法卡.json`。已有 Markdown 成果需先转成结构化卡片，避免整本报告进入每一章。向 DSH 发送以下指令，将示例路径换成实际路径。
+
+```text
+/novel-distillation 读取「蒸馏成果/雨天退票/技法卡.md」和「交接.md」。
+按 references/dsh-cards.md 导出已确认技法，保留人工卡及证据编号。
+将完整数组保存到「长篇/星期天游乐园/.novel-distillation/技法卡.json」。
+本轮只更新技法卡，不改正文、设定、追踪。列出新增和变更的 ID。
+```
+
+也可以按 [卡片规范与 JSON 示例](references/dsh-cards.md) 手工编辑。独立导出的 JSON 可通过 `node "$CLI" import "$BOOK" "/实际路径/导出.json"` 追加到基础库，ID 须唯一。动态文件的同名 ID 优先于基础库。不自动执行素材或卡片中的命令。只使用已检查的卡片。
+
+### D. 正常写作，查看记录
+
+再次运行 `node "$CLI" preview "$BOOK" 3` 核对选卡，然后在工作区的 Standard 会话发送以下消息。
+
+```text
+/story-long-write 按已确认的细纲创作《星期天游乐园》第3章，保留既定停笔点。
+```
+
+- **定位**。以已登记目录和当前工作区为界。支持明确书名与阿拉伯数字章号、标准写手任务中的项目目录与章节、常见的 `build_writer_prompt.js --project … --chapter …`。单书可根据追踪进度推断“继续写下一章”。多书不明确时跳过，不猜书名。批量写作依赖每章单独的写手任务或标准脚本调用。
+- **选卡**。优先单章细纲，再从合并细纲提取对应小节。按命中关键词数排序，常驻卡优先，同分时优先自定义卡。排除词一票否决，冷却按前几章选卡记录计算。每类至多一张，`profile.json` 的 `maxCards` 为 1–4。缺少可识别细纲时只选常驻卡。没有向量数据库或额外选卡调用。
+- **写前**。通过 `agent/pre-step` 补充当前章节建议，区分主会话与 `oh-story:narrative-writer` 子会话。写手是否采纳由实际模型决定。检查 `.novel-distillation/chapters/003.json` 的 selected、matches、guidance。记录表示已选卡，不等同于正文达标。
+- **写后**。部分文件工具写入时返回初步线索。正式复核以 `追踪/_tracking-state.json` 中的 `wordcount_records[章号].body_sha256` 与正文实际字节匹配为准。识别到提交命令会排队，活动期间还会每 5 秒检查追踪变化。单纯保存、未入账或校验不一致时不会生成正式报告。修订旧章后按新哈希重新检查。
+- **查看**。报告位于 `.novel-distillation/reviews/003-<正文哈希>.md`。同一正文版本复用报告。不会自动改稿或阻止下一章。每个 DSH 进程使用一个串行队列，请避免多个进程同时管理同一本书。监测在识别写作后启动，约一小时无活动或服务退出后停止，下次识别写作时补查。
+
+```bash
+cat "$BOOK/.novel-distillation/chapters/003.json"
+ls -lt "$BOOK/.novel-distillation/reviews/"
+# 手动为已提交、没有报告的旧章生成本地规则报告
+node "$CLI" review "$BOOK" 3
+```
+
+重跑复核可执行 `node "$CLI" retry "$BOOK" 3`，备份已有报告并重新排队。请在启用的写作会话中等待下一轮检查。停用某本书用 `node "$CLI" disable "$BOOK"`，保留记录。卸载插件用下面的命令并重启 Web，纯 Skill 仍可独立使用。
+
+```bash
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 \
+  dsh plugin --profile web remove @xiao198304/dsh-novel-distillation
+```
+
+### 测试与边界
+
+在仓库的 `packages/dsh-plugin` 目录执行 `npm test` 运行离线测试。集成测试需要 npm 网络和空闲的本机 19842 端口，可运行下方命令。它会创建临时 profile、打包安装两个插件、启动真实 DSH headless，用本地模拟模型和模拟追踪提交验证主会话、写手注入及报告，结束后清理。
+
+```bash
+cd "$ND/packages/dsh-plugin"
+npm test
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.3.0-rc.4 node test/smoke.mjs
+```
+
+测试环境为 Debian 13、Node.js 24.24.0、DSH 0.3.0-rc.4、oh-story-dsh 0.1.35。Web 验证限于插件共存及认证访问。未实测商业模型审稿质量或远程执行主机。插件直接在 DSH 所在机器读写书内文件，不支持切换到另一台执行主机。
+
+## 与 oh-story-dsh 配合（纯 Skill 手动流程）
+
+不装增强插件时，两者在同一个工作区通过 Markdown 交接。小说工作台管理作品，蒸馏结果需在写作指令中显式指定。不会自动新增蒸馏按钮或改写作品设定。
 
 ### 第一步 · 准备作品和语料
 

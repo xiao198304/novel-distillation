@@ -1,0 +1,38 @@
+{
+  "name": "@xiao198304/dsh-novel-distillation",
+  "version": "0.1.0",
+  "description": "Chapter-aware writing cards and read-only reviews for Oh Story on DeepSeek Harness",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiao198304/novel-distillation.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=24.22.3",
+    "dsh": ">=0.3.0-rc.4 <0.3.1-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.3.1-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "*.js",
+    "cards.json",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
