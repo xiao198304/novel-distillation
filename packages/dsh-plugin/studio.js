@@ -1,14 +1,15 @@
+import { signature } from './analysis.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { safe, folder, hash, save, pad, validate, outline } from './core.js'
 
 export class StudioError extends Error {}
-function check(ok, message) {
+export function check(ok, message) {
   if (!ok) throw new StudioError(message)
 }
 
-export function upload(root, name, bytes) {
+export function checkName(name) {
   check(
     typeof name === 'string' &&
       !/[\x00-\x1f\x7f\\/]/.test(name) &&
@@ -17,6 +18,9 @@ export function upload(root, name, bytes) {
       Buffer.byteLength(name) <= 180,
     '需要安全的 TXT 或 MD 文件名',
   )
+}
+export function upload(root, name, bytes) {
+  checkName(name)
   check(
     Buffer.isBuffer(bytes) &&
       bytes.length > 0 &&
@@ -92,18 +96,30 @@ export function updateBook(cfg, global, q) {
   const taken = (id) => [...cards, ...global].some((c) => c.id === id)
   if (q.action === 'stage') {
     check(
-      Array.isArray(q.items) && q.items.length && queue.length + q.items.length <= 100,
+      Array.isArray(q.items) && q.items.length && q.items.length <= 100,
       '候选区最多 100 张，请分批审核',
     )
+    const fingerprints = new Map([...cards, ...global, ...queue].map((x) => [signature(x).key, x]))
+    const skipped = [],
+      ids = new Set()
     for (const raw of q.items) {
       const item = clean(raw)
+      check(!ids.has(item.id), '同批出现重复 ID · ' + item.id)
+      ids.add(item.id)
+      const key = signature(item).key
+      if (fingerprints.has(key)) {
+        skipped.push(fingerprints.get(key).id)
+        continue
+      }
+      fingerprints.set(key, item)
       check(
         !taken(item.id) && !queue.some((x) => x.id === item.id),
         'ID 已存在，请更换 · ' + item.id,
       )
+      check(queue.length < 100, '候选区已满')
       queue.push(item)
     }
-    return
+    return { added: q.items.length - skipped.length, skipped }
   }
   const index = queue.findIndex((x) => x.id === q.card)
   if (q.action === 'reject') {
@@ -120,6 +136,10 @@ export function updateBook(cfg, global, q) {
   }
   if (q.action === 'approve') {
     check(index >= 0 && !taken(item.id) && cards.length < 500, 'ID 已占用或卡库已满')
+    check(
+      ![...cards, ...global].some((x) => signature(x).key === signature(item).key),
+      '同类指导与检查项重复，请编辑或驳回',
+    )
     queue.splice(index, 1)
   } else {
     const current = cards.find((x) => x.id === item.id)

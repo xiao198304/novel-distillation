@@ -342,7 +342,7 @@ test('candidate batches are atomic, reviewed explicitly and scoped to a book', (
   send('stage', {
     items: [
       { ...sample, manual: true },
-      { ...sample, id: 'EX' },
+      { ...sample, id: 'EX', guide: '另一张候选' },
     ],
   })
   assert.equal(config(root).version, version)
@@ -416,4 +416,156 @@ test('chapter choices persist, beat keyword and cooldown, respect hard constrain
   )
   rule('auto', 'DIA-01')
   assert.equal(plan(root, 3).selected[0].id, 'POV-01')
+})
+
+import { transfers, indexOf, extract, rebuild, scan, limit } from '../materials.js'
+import { similarities, frequency } from '../analysis.js'
+import { returnChannel } from '../returns.js'
+
+async function novel(
+  t,
+  text = '前言\r\n# 第 1 章 开园\r\n春风\r\n第二章 退款\n退订\nChapter 3 End\n散场',
+) {
+  const fixtureData = fixture(t),
+    { root } = fixtureData
+  const transfer = transfers()
+  t.after(() => transfer.dispose())
+  const name = '公园.md',
+    bytes = Buffer.from(text)
+  const { material } = await transfer.append(root, 'S', {
+    name,
+    size: bytes.length,
+    offset: 0,
+    bytes,
+  })
+  const idx = indexOf(root, name)
+  return { ...fixtureData, material, idx, name }
+}
+test('split headings, file-order ranges, boundaries, stale index and rebuild', async (t) => {
+  const { root, material, idx, put, name } = await novel(t)
+  assert.deepEqual(
+    idx.entries.map((x) => x.title),
+    ['# 第 1 章 开园', '第二章 退款', 'Chapter 3 End'],
+  )
+  const range = (first, last) => extract(root, material, idx.digest, first, last).text
+  assert.equal(range(2, 2), '第二章 退款\n退订\n')
+  assert.equal(range(1, 2), '# 第 1 章 开园\r\n春风\r\n第二章 退款\n退订\n')
+  for (const args of [
+    [0, 1],
+    [2, 1],
+    [3, 4],
+    [1, 1.5],
+  ])
+    assert.throws(() => range(...args))
+  const d = view(root, null, { material, rangeKey: hash(root) + material + idx.digest, ordinal: 2 })
+  assert.equal(d.excerpt, range(2, 2))
+  put(folder + '/materials/' + name, '新版本')
+  assert.equal(indexOf(root, name), null)
+  assert.throws(() => range(1, 1))
+  await rebuild(root, material)
+  assert.ok(indexOf(root, name).fallback)
+  assert.throws(() => range(1, 1))
+})
+test('UTF-8 across stream and CRLF boundaries, duplicate numbers and scope limits', async (t) => {
+  const text = 'x'.repeat(262142) + '\n第十章 新卷\r第十章 同号\n' + '字'.repeat(49000)
+  const { idx, material, root } = await novel(t, text)
+  assert.equal(idx.entries.length, 2)
+  assert.equal(extract(root, material, idx.digest, 1, 1).text, '第十章 新卷\r')
+  assert.throws(() => extract(root, material, idx.digest, 2, 2), /48000/)
+  const { put, tmp } = fixture(t)
+  put('边界.md', 'x'.repeat(262143) + '\r\n# 第十二章 内容\n番外 一\n')
+  assert.equal((await scan(join(tmp, '公园 A', '边界.md'))).entries[0].offset, 262145)
+})
+test('chunk uploads reject invalid data, out-of-order and cross-session requests', async (t) => {
+  const { root } = fixture(t),
+    u = transfers()
+  t.after(() => u.dispose())
+  const name = '样本.txt',
+    b = Buffer.from('第七章 开门')
+  const first = { name, offset: 0, size: b.length, bytes: b.subarray(0, 2) }
+  await assert.rejects(u.append(root, 'a', { ...first, size: limit + 1 }))
+  const { transfer } = await u.append(root, 'a', first)
+  const last = { ...first, transfer, offset: 2, bytes: b.subarray(2) }
+  await assert.rejects(u.append(root, 'b', last))
+  await assert.rejects(u.append(root, 'a', { ...last, offset: 3 }))
+  assert.equal(view(root).materials.length, 0)
+  await u.append(root, 'a', last)
+  assert.equal(view(root).excerpt, b.toString())
+  await assert.rejects(u.append(root, 'a', first))
+  await assert.rejects(
+    u.append(root, 'a', { ...first, name: 'bad.txt', size: 2, bytes: Buffer.from([255, 255]) }),
+  )
+  assert.equal(readdirSync(join(root, folder, 'materials')).length, 1)
+})
+test('single-use return bound to session, book, turn and model text only', async (t) => {
+  const { root, idx, material } = await novel(t)
+  let reply = '',
+    messages = []
+  const session = { ownEvents: () => messages }
+  const c = returnChannel((book, items) => {
+    assert.equal(book, root)
+    return api(book).send('stage', { items })
+  })
+  const prepare = () =>
+    c.prepare(session, root, { material, version: idx.digest, first: 2, last: 2 }).marker
+  const marker = prepare()
+  assert.equal(c.begin({}, root, marker, 4).includes('退订'), false)
+  assert.equal(c.begin(session, root, '非任务', 4), undefined)
+  const input = c.begin(session, root, marker, 4)
+  assert.ok(input.includes('退订') && !input.includes('春风') && !input.includes('散场'))
+  reply = '\x60\x60\x60json\n' + JSON.stringify([sample]) + '\n\x60\x60\x60'
+  const event = (turn, kind = 'model') => ({
+    type: 'assistant/message',
+    data: { turn, message: { source: { kind }, content: [{ type: 'text', text: reply }] } },
+  })
+  messages = [event(4)]
+  c.finish(session, 3)
+  assert.equal(view(root).candidates.length, 0)
+  c.finish(session, 4)
+  c.finish(session, 4)
+  assert.equal(view(root).candidates.length, 1)
+  assert.match(view(root).candidates[0].evidence[0], /序号 2–2/)
+  assert.ok(!config(root).cards.some((x) => x.id === sample.id))
+  assert.doesNotMatch(c.begin(session, root, marker, 5), /退订/)
+  for (const turn of [6, 7, 8]) {
+    c.begin(session, root, prepare(), turn)
+    reply = turn === 6 ? '文字说明' : JSON.stringify([{ ...sample, id: 'OTHER', guide: '新指导' }])
+    messages = [event(turn, turn === 7 ? 'tool' : 'model')]
+    c.finish(session, turn, turn === 8)
+    assert.equal(view(root).candidates.length, 1)
+  }
+})
+test('dedup skips normalized exact matches, compares similar pending and enabled cards', (t) => {
+  const { root } = fixture(t),
+    { send, load } = api(root)
+  const a = { ...sample, guide: '先核对预售订金，再计算入园人数和剩余退款义务。' }
+  const b = { ...a, id: 'B', guide: a.guide + '核对' }
+  const result = send('stage', {
+    items: [a, b, { ...a, id: 'C', guide: a.guide.replace(/[，。]/g, '') }],
+  })
+  assert.deepEqual(result.skipped, [a.id])
+  assert.equal(result.added, 2)
+  assert.equal(load().similar[0].id, b.id)
+  send('approve', { card: a.id, item: a })
+  assert.equal(load().similar[0].id, a.id)
+  assert.equal(send('stage', { items: [a] }).added, 0)
+  assert.equal(similarities([b], [{ ...a, category: 'comedy' }])[0], null)
+})
+test('frequency counts snapshots not drafts, breaks at gaps and excludes resident cards from reuse', (t) => {
+  const { root } = fixture(t)
+  const pov = { ...sample, id: 'P', always: true },
+    b = { ...sample, id: 'B' }
+  const snap = (n, selected) =>
+    save(root, 'chapters/' + String(n).padStart(3, '0') + '.json', { chapter: n, selected })
+  snap(1, [pov, sample])
+  snap(2, [pov, sample, { ...b, manual: true }])
+  snap(4, [pov, sample])
+  snap(5, [pov, b])
+  save(root, 'chapters/003.json', 'bad')
+  const s = frequency(root)
+  assert.deepEqual([s.total, s.skipped, s.adjacent, s.repeated, s.compared], [4, 1, 2, 1, 3])
+  assert.equal(s.rows.find((x) => x.id === 'B').manual, 1)
+  assert.equal(s.rows.find((x) => x.id === sample.id).longest, 2)
+  assert.equal(frequency(root, 2, 4).adjacent, 0)
+  assert.equal(view(root, null, { stats: '1', from: 1, to: 2 }).total, 2)
 })

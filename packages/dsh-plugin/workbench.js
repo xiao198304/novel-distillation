@@ -1,3 +1,6 @@
+import { indexOf, rebuild, transfers, limit } from './materials.js'
+import { frequency, similarities } from './analysis.js'
+import { returnChannel } from './returns.js'
 import { StudioError, upload, clean, updateBook, changeRules } from './studio.js'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -54,13 +57,15 @@ function files(root, dir) {
     : []
 }
 // Only the first 2400 characters are displayed. Avoid re-reading whole novels on refresh.
-function excerptOf(root, name) {
+function excerptOf(root, name, idx, ordinal) {
   const file = safe(root, folder + '/materials/' + name)
-  if (fs.statSync(file).size > 16 * 1024 * 1024) return null
+  if (fs.statSync(file).size > limit) return null
   const fd = fs.openSync(file, 'r')
   try {
-    const bytes = Buffer.alloc(9600)
-    return bytes.toString('utf8', 0, fs.readSync(fd, bytes)).slice(0, 2400)
+    const start = idx?.entries[ordinal - 1]?.offset ?? 0,
+      end = idx?.entries[ordinal]?.offset ?? idx?.bytes ?? 9600
+    const bytes = Buffer.alloc(Math.min(9600, end - start))
+    return bytes.toString('utf8', 0, fs.readSync(fd, bytes, 0, bytes.length, start)).slice(0, 2400)
   } finally {
     fs.closeSync(fd)
   }
@@ -129,7 +134,23 @@ function changeCard(root, book, global, q) {
   if (own && own.enabled !== false) prefs.muted.push(q.card)
   save(root, 'library.json', fits(prefs))
 }
-export function view(cwd, active, q = {}, write = false) {
+// The host polls open tabs. Compare card text again only after a library change.
+const recent = new Map()
+function cachedMatches(revision, queue, pool) {
+  if (!queue.length) return []
+  if (!recent.has(revision)) {
+    if (recent.size >= 8) recent.delete(recent.keys().next().value)
+    recent.set(revision, similarities(queue, pool))
+  }
+  return recent.get(revision)
+}
+function stage(root, items) {
+  const cfg = config(root)
+  const result = updateBook(cfg, catalog(), { action: 'stage', items })
+  save(root, 'library.json', fits(cfg.prefs))
+  return result
+}
+export function view(cwd, active, q = {}, write = false, runtime) {
   const pool = books().filter((b) => inside(cwd, b.root))
   const options = pool.map((b) => ({
     id: hash(b.root),
@@ -145,6 +166,13 @@ export function view(cwd, active, q = {}, write = false) {
   const root = book.root,
     id = hash(root),
     current = active?.book?.root === root ? active.n : null
+  if (!write && q.stats === '1') {
+    const start = Number(q.from || 1),
+      end = Number(q.to || Number.MAX_SAFE_INTEGER)
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start)
+      throw new StudioError('无效统计区间')
+    return frequency(root, start, end)
+  }
   const records = state(root),
     chapters = chapterList(root, records)
   const n = Number(q.n || current || chapters.at(-1) || 1)
@@ -156,7 +184,12 @@ export function view(cwd, active, q = {}, write = false) {
     revision = hash(JSON.stringify([cfg.version, cfg.prefs, global]))
   if (write) {
     if (q.book !== id || !q.n) throw Error('缺少项目')
-    if (q.action === 'upload') return upload(root, q.name, q.bytes)
+    if (q.action === 'upload')
+      return runtime
+        ? runtime.transfers.append(root, runtime.session.id, q)
+        : upload(root, q.name, q.bytes)
+    if (q.action === 'index') return rebuild(root, q.material)
+    if (q.action === 'prepare') return runtime.channel.prepare(runtime.session, root, q)
     if (q.action === 'rules') {
       if (q.revision !== ruleRevision) throw new StudioError('章节或卡库已更新，请刷新')
       changeRules(root, n, cfg, rules, q)
@@ -175,8 +208,9 @@ export function view(cwd, active, q = {}, write = false) {
           throw new StudioError('无此全局卡')
         writeCatalog(global.map((x) => (x.id === card.id ? { ...x, ...card } : x)))
       } else {
-        updateBook(cfg, global, q)
+        const outcome = updateBook(cfg, global, q)
         save(root, 'library.json', fits(cfg.prefs))
+        if (outcome) return { ok: true, ...outcome }
       }
     } else if (q.action === 'toggle') {
       if (q.revision !== revision) throw Error('卡库已更新')
@@ -206,7 +240,14 @@ export function view(cwd, active, q = {}, write = false) {
     .filter((s) => /\.(md|txt)$/i.test(s))
     .sort()
   const material = materials.find((s) => hash(s) === q.material) ?? materials[0]
-  const excerpt = material ? excerptOf(root, material) : ''
+  const idx = material ? indexOf(root, material) : null
+  const ordinal =
+    q.rangeKey === id + hash(material || '') + idx?.digest &&
+    Number.isSafeInteger(+q.ordinal) &&
+    idx?.entries[+q.ordinal - 1]
+      ? +q.ordinal
+      : 1
+  const excerpt = material ? excerptOf(root, material, idx, ordinal) : ''
   const materialPath = material
     ? path.relative(cwd, path.join(root, folder, 'materials', material))
     : undefined
@@ -233,6 +274,11 @@ export function view(cwd, active, q = {}, write = false) {
     cards,
     global,
     candidates: cfg.prefs.candidates ?? [],
+    similar: cachedMatches(revision, cfg.prefs.candidates ?? [], [...local, ...global]),
+    index: idx
+      ? { digest: idx.digest, fallback: idx.fallback, titles: idx.entries.map((e) => e.title) }
+      : null,
+    task: runtime?.channel.status(runtime.session, root),
     rules,
     ruleRevision,
     max: cfg.profile.maxCards,
@@ -243,10 +289,28 @@ export function view(cwd, active, q = {}, write = false) {
     materials: materials.map((name) => ({ name, id: hash(name) })),
     material,
     materialPath,
+    ordinal,
     excerpt,
   }
 }
 export function registerWorkbench(ctx, sessions) {
+  const channel = returnChannel(stage),
+    uploads = transfers()
+  ctx.effect(() => () => uploads.dispose())
+  ctx.on(
+    'agent/turn-stopping',
+    ({ agent, turn, signal }) => {
+      channel.finish(agent.session, turn, signal.aborted)
+    },
+    { global: true },
+  )
+  ctx.on(
+    'agent/error',
+    ({ agent, turn }) => {
+      channel.finish(agent.session, turn, true)
+    },
+    { global: true },
+  )
   ctx.inject(['connection'], (c) => {
     c.effect(
       () =>
@@ -283,7 +347,13 @@ export function registerWorkbench(ctx, sessions) {
                         bytes: Buffer.from(await request.arrayBuffer()),
                       }
                     : await request.json()
-              const result = view(fs.realpathSync(cwd), sessions.get(session), payload, write)
+              const result = await view(
+                fs.realpathSync(cwd),
+                sessions.get(session),
+                payload,
+                write,
+                { channel, transfers: uploads, session },
+              )
               return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
             } catch (e) {
               if (e instanceof StudioError)
@@ -298,4 +368,5 @@ export function registerWorkbench(ctx, sessions) {
       'novel-distillation: workbench',
     )
   })
+  return channel
 }

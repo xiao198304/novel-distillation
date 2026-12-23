@@ -42,7 +42,7 @@ export function apply(ctx) {
   const log = ctx.logger(name),
     active = new Map(),
     sessions = new WeakMap()
-  registerWorkbench(ctx, sessions)
+  const channel = registerWorkbench(ctx, sessions)
   const lifetime = new AbortController()
   let queue = Promise.resolve()
   const warn = () => log.warn('蒸馏插件跳过本次操作，请检查书目录、配置与追踪记录。')
@@ -145,6 +145,10 @@ export function apply(ctx) {
         const registered = books()
         if (!registered.length) return decision
         const cwd = await ctx.workingDirectory.ensure(e.agent, e.signal)
+        if (!writer) {
+          const range = channel.begin(session, cwd, text, e.turn)
+          if (range) return { ...decision, messages: [...decision.messages, notice(range)] }
+        }
         const info = { session, cwd, route: e.modelSelection, writer }
         sessions.set(session, info)
         const match = target(registered, cwd, text, writer)
