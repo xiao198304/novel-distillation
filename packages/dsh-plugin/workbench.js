@@ -1,7 +1,9 @@
+import { StudioError, upload, clean, updateBook, changeRules } from './studio.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  chapterRules,
   bookHome,
   books,
   hash,
@@ -25,14 +27,17 @@ function catalog() {
 }
 function fits(value) {
   if (Buffer.byteLength(JSON.stringify(value, null, 2) + '\n') > 1024 * 1024)
-    throw Error('配置超过 1 MiB')
+    throw new StudioError('配置超过 1 MiB，请减少候选数量或缩短证据')
   return value
 }
-// Only an explicit local CLI command can publish to the shared catalog.
+
 export function publish(input) {
+  return writeCatalog([...catalog(), ...validate(input)])
+}
+function writeCatalog(list) {
   const home = bookHome()
   fs.mkdirSync(home, { recursive: true, mode: 0o700 })
-  const cards = fits(validate([...catalog(), ...validate(input)]))
+  const cards = fits(validate(list))
   const dst = safe(home, 'library.json'),
     tmp = dst + '.' + randomUUID()
   fs.writeFileSync(tmp, JSON.stringify(cards, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
@@ -146,10 +151,34 @@ export function view(cwd, active, q = {}, write = false) {
   if (!Number.isSafeInteger(n) || n <= 0) throw Error('无效章号')
   const global = catalog(),
     cfg = config(root),
+    rules = chapterRules(root, n),
+    ruleRevision = hash(JSON.stringify([n, rules, cfg.version])),
     revision = hash(JSON.stringify([cfg.version, cfg.prefs, global]))
   if (write) {
     if (q.book !== id || !q.n) throw Error('缺少项目')
-    if (q.action === 'toggle') {
+    if (q.action === 'upload') return upload(root, q.name, q.bytes)
+    if (q.action === 'rules') {
+      if (q.revision !== ruleRevision) throw new StudioError('章节或卡库已更新，请刷新')
+      changeRules(root, n, cfg, rules, q)
+    } else if (
+      ['stage', 'approve', 'reject', 'candidate', 'edit', 'publish', 'global'].includes(q.action)
+    ) {
+      if (q.revision !== revision) throw new StudioError('卡库已更新，请重新打开编辑器')
+      if (q.action === 'publish') {
+        const card = cfg.cards.find((x) => x.id === q.card)
+        if (!card || global.some((x) => x.id === q.card))
+          throw new StudioError('全局 ID 已存在或本书卡已删除')
+        publish([clean(card)])
+      } else if (q.action === 'global') {
+        const card = clean(q.item)
+        if (card.id !== q.card || !global.some((x) => x.id === q.card))
+          throw new StudioError('无此全局卡')
+        writeCatalog(global.map((x) => (x.id === card.id ? { ...x, ...card } : x)))
+      } else {
+        updateBook(cfg, global, q)
+        save(root, 'library.json', fits(cfg.prefs))
+      }
+    } else if (q.action === 'toggle') {
       if (q.revision !== revision) throw Error('卡库已更新')
       changeCard(root, cfg, global, q)
     } else if (q.action === 'mark') {
@@ -183,7 +212,7 @@ export function view(cwd, active, q = {}, write = false) {
     : undefined
   const local = cfg.cards.map((c) => ({
     ...c,
-    source: c.sharedCopy ? '全局副本' : c.custom ? '本书蒸馏' : '本书基础',
+    source: c.edited ? '本书编辑' : c.sharedCopy ? '全局副本' : c.custom ? '本书蒸馏' : '本书基础',
     locked: c.enabled === false && !cfg.prefs.muted.includes(c.id),
   }))
   const cards = [
@@ -202,6 +231,10 @@ export function view(cwd, active, q = {}, write = false) {
     semantic: book.semantic,
     revision,
     cards,
+    global,
+    candidates: cfg.prefs.candidates ?? [],
+    rules,
+    ruleRevision,
     max: cfg.profile.maxCards,
     preview,
     snapshot,
@@ -236,15 +269,25 @@ export function registerWorkbench(ctx, sessions) {
               )
                 throw Error()
               const write = request.method === 'POST'
-              if (write && request.headers.get('content-type') !== 'application/json') throw Error()
-              const result = view(
-                fs.realpathSync(cwd),
-                sessions.get(session),
-                write ? await request.json() : Object.fromEntries(url.searchParams),
-                write,
-              )
+              const type = request.headers.get('content-type')
+              if (write && type !== 'application/json' && type !== 'application/octet-stream')
+                throw Error()
+              const query = Object.fromEntries(url.searchParams)
+              let payload = query
+              if (write)
+                payload =
+                  type === 'application/octet-stream'
+                    ? {
+                        ...query,
+                        action: 'upload',
+                        bytes: Buffer.from(await request.arrayBuffer()),
+                      }
+                    : await request.json()
+              const result = view(fs.realpathSync(cwd), sessions.get(session), payload, write)
               return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
-            } catch {
+            } catch (e) {
+              if (e instanceof StudioError)
+                return Response.json({ error: e.message }, { status: 409 })
               return Response.json(
                 { error: '请刷新并检查会话、卡库、素材大小及本书登记状态。' },
                 { status: 409 },

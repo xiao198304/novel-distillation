@@ -39,9 +39,11 @@ const server = http.createServer(async (req, res) => {
   const parent = payload.tools?.some((t) => t.name === 'oh_story_role')
   const child = !parent && input.includes('WRITER_REQUEST')
   const task = parent && payload.messages.length === 1
-  if (task) seenParent = input.includes('双重理解')
+  const correctSelection =
+    input.includes('双重理解') && input.includes('用利益区分声音') && !input.includes('履约与现金')
+  if (task) seenParent = correctSelection
   if (child) {
-    seenChild = input.includes('双重理解') && input.includes('锁定焦点')
+    seenChild = correctSelection && input.includes('锁定焦点')
     if (!written) {
       written = true
       // Simulate the observable result of a completed Oh-Story tracking transaction.
@@ -92,11 +94,25 @@ const server = http.createServer(async (req, res) => {
   res.end()
 })
 try {
-  for (const sub of ['大纲', '正文', '追踪']) fs.mkdirSync(path.join(book, sub), { recursive: true })
+  for (const sub of ['大纲', '正文', '追踪'])
+    fs.mkdirSync(path.join(book, sub), { recursive: true })
   fs.writeFileSync(path.join(book, '大纲/细纲_第003章.md'), '### 第3章：退款\n经营 误会')
   run('node', ['cli.js', 'init', book, '--semantic'])
+  // Simulate persisted Web settings: force a non-match, omit a keyword match.
+  fs.mkdirSync(path.join(book, '.novel-distillation/overrides'))
+  fs.writeFileSync(
+    path.join(book, '.novel-distillation/overrides/003.json'),
+    JSON.stringify({ pin: ['DIA-01'], omit: ['BUS-01'] }),
+  )
   const tar = run('npm', ['pack', '--silent', '--pack-destination', tmp]).trim().split('\n').at(-1)
-  run('dsh', ['plugin', '--profile', 'headless', 'add', '@oh-story/dsh@0.1.35', path.join(tmp, tar)])
+  run('dsh', [
+    'plugin',
+    '--profile',
+    'headless',
+    'add',
+    '@oh-story/dsh@0.1.35',
+    path.join(tmp, tar),
+  ])
   // The host is needed by the actual Oh-Story plugin in a headless profile.
   const patch = path.join(tmp, 'patch.yml')
   fs.writeFileSync(
@@ -126,7 +142,9 @@ try {
     ),
     /REVIEW_CONFIRMED/,
   )
-  console.log('PASS: main, writer, single model review, original files unchanged')
+  console.log(
+    'PASS: chapter pin and omission in main and writer, single model review, original files unchanged',
+  )
 } finally {
   server.close()
   fs.rmSync(tmp, { recursive: true, force: true })

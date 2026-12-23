@@ -1,4 +1,17 @@
-import { read, save, body, state, hash, pad, folder, plan, config, outline } from './core.js'
+import {
+  chapterRules,
+  chapterVersion,
+  read,
+  save,
+  body,
+  state,
+  hash,
+  pad,
+  folder,
+  plan,
+  config,
+  outline,
+} from './core.js'
 
 export function inspect(text) {
   return findings(text).map((x) => x.summary)
@@ -60,7 +73,8 @@ export async function review(root, n, { semantic, manual = false, signal } = {})
   const cardPlan = selected ? JSON.parse(selected) : plan(root, n)
   const actualOutline = outline(root, n)
   const stale =
-    cardPlan.outlineHash !== hash(actualOutline) || cardPlan.version !== config(root).version
+    cardPlan.outlineHash !== hash(actualOutline) ||
+    cardPlan.version !== chapterVersion(config(root).version, chapterRules(root, n))
   const checks = cardPlan.selected.map((c) => c.id + ' · ' + c.check)
   const notes = inspect(text)
   let mode = semantic ? 'fallback' : 'local'

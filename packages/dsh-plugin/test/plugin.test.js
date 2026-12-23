@@ -272,3 +272,148 @@ test('material previews stay under the enrolled root', (t) => {
   assert.equal(d.excerpt, '片段')
   assert.equal(d.materials.length, 1)
 })
+
+const sample = {
+  id: 'RAIN',
+  name: '雨天交付',
+  category: 'business',
+  keywords: ['团购'],
+  exclude: ['灾情'],
+  guide: '检查退款',
+  check: '预售是否到账？',
+  evidence: ['E3'],
+  cooldown: 3,
+}
+function api(root, n = 3) {
+  const load = () => view(root, null, { n })
+  const send = (action, more = {}) => {
+    const data = load()
+    return view(
+      root,
+      null,
+      {
+        book: data.id,
+        n,
+        action,
+        revision: action === 'rules' ? data.ruleRevision : data.revision,
+        ...more,
+      },
+      true,
+    )
+  }
+  const rule = (mode, card) => send('rules', { mode, card })
+  return { load, send, rule }
+}
+test('upload validates filename, bytes, containment and never overwrites', (t) => {
+  const { root, prose, put, get } = fixture(t),
+    { send, load } = api(root)
+  const upload = (name, bytes = Buffer.from('有效文本')) => send('upload', { name, bytes })
+  put(prose, '保持原稿')
+  for (const name of [
+    '../正文/第003章_退款.md',
+    '/tmp/a.txt',
+    'bad\\name.md',
+    'a.json',
+    '.hidden.txt',
+    'x.md\n',
+  ])
+    assert.throws(() => upload(name))
+  for (const bytes of [
+    Buffer.from([255]),
+    Buffer.alloc(0),
+    Buffer.from([0, 1]),
+    Buffer.alloc(16777217, 97),
+  ])
+    assert.throws(() => upload('a.txt', bytes))
+  upload('雨天.md')
+  assert.throws(() => upload('雨天.md', Buffer.from('不替换')))
+  assert.equal(load().excerpt, '有效文本')
+  symlinkSync(join(root, prose), join(root, folder, 'materials/链接.txt'))
+  assert.throws(() => upload('链接.txt'))
+  assert.equal(get(prose), '保持原稿')
+})
+test('candidate batches are atomic, reviewed explicitly and scoped to a book', (t) => {
+  const { root } = fixture(t),
+    { send, load } = api(root)
+  const version = config(root).version
+  assert.throws(() => send('stage', { items: [sample, sample] }))
+  assert.throws(() => send('stage', { items: [sample, { ...sample, id: 'Z', guide: '' }] }))
+  assert.equal(load().candidates.length, 0)
+  send('stage', {
+    items: [
+      { ...sample, manual: true },
+      { ...sample, id: 'EX' },
+    ],
+  })
+  assert.equal(config(root).version, version)
+  assert.equal(load().candidates[0].manual, undefined)
+  assert.ok(!load().cards.some((a) => a.id === 'RAIN'))
+  const before = load().revision
+  send('reject', { card: 'EX' })
+  assert.throws(() => send('approve', { revision: before, item: sample, card: 'RAIN' }))
+  const item = { ...sample, guide: '退款前核对预售' }
+  send('candidate', { item, card: item.id })
+  assert.equal(load().candidates[0].guide, item.guide)
+  send('approve', { item, card: item.id })
+  assert.equal(load().candidates.length, 0)
+  assert.equal(config(root).cards.find((x) => x.id === item.id).guide, item.guide)
+  assert.throws(() => send('approve', { item, card: item.id }))
+})
+test('visual edits preserve base cards, mute state and isolated global copies', (t) => {
+  const { root, get, tmp } = fixture(t),
+    { load, send } = api(root)
+  const base = get(folder + '/cards.json'),
+    card = 'COM-01'
+  send('toggle', { card })
+  send('edit', { card, item: { ...sample, id: card, category: 'comedy', guide: '本书专用' } })
+  assert.equal(get(folder + '/cards.json'), base)
+  assert.equal(load().cards.find((x) => x.id === card).enabled, false)
+  send('toggle', { card })
+  assert.equal(config(root).cards.find((x) => x.id === card).guide, '本书专用')
+  const other = join(tmp, '乙书')
+  mkdirSync(other)
+  execFileSync(process.execPath, [cli, 'init', other])
+  send('stage', { items: [sample] })
+  send('approve', { item: sample, card: sample.id })
+  send('publish', { card: sample.id })
+  assert.throws(() => send('publish', { card: sample.id }))
+  api(other).send('toggle', { card: sample.id })
+  send('global', { card: sample.id, item: { ...sample, guide: '全局更新' } })
+  assert.equal(load().global[0].guide, '全局更新')
+  for (const book of [other, root])
+    assert.equal(config(book).cards.find((x) => x.id === sample.id).guide, sample.guide)
+})
+test('chapter choices persist, beat keyword and cooldown, respect hard constraints and reset', (t) => {
+  const { root, put, run } = fixture(t),
+    { send, rule, load } = api(root)
+  put(folder + '/技法卡.json', JSON.stringify([sample]))
+  save(root, 'chapters/002.json', { selected: [sample] })
+  const before = plan(root, 3, true)
+  const previous = load().ruleRevision
+  rule('pin', 'RAIN')
+  assert.throws(() => send('rules', { revision: previous, mode: 'reset' }))
+  assert.throws(() => rule('pin', 'BUS-01'))
+  rule('omit', 'COM-01')
+  const selected = plan(root, 3).selected
+  assert.equal(selected[0].id, 'RAIN')
+  assert.ok(!selected.some((x) => x.id === 'COM-01'))
+  assert.match(run('preview', '3'), /检查退款/)
+  assert.deepEqual(load().snapshot, before)
+  assert.deepEqual(plan(root, 4).rules, { pin: [], omit: [] })
+  put('大纲/细纲_第003章.md', '灾情')
+  assert.throws(() => rule('pin', 'RAIN'))
+  assert.ok(!plan(root, 3).selected.some((x) => x.id === 'RAIN'))
+  rule('reset')
+  assert.deepEqual(load().rules, { pin: [], omit: [] })
+  send('toggle', { card: 'RAIN' })
+  assert.throws(() => rule('pin', 'RAIN'))
+  save(root, 'profile.json', { enabled: true, maxCards: 1 })
+  rule('pin', 'DIA-01')
+  assert.throws(() => rule('pin', 'COM-01'))
+  assert.deepEqual(
+    plan(root, 3).selected.map((c) => c.id),
+    ['DIA-01'],
+  )
+  rule('auto', 'DIA-01')
+  assert.equal(plan(root, 3).selected[0].id, 'POV-01')
+})
