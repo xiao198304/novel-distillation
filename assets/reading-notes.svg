@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">网文技法蒸馏 · 游乐园试营业</title>
+  <desc id="desc">游客问水上项目，员工按设施回答。直到游客指向漏雨的办公室，两人说的水上项目才对上号。批注标出误会和揭晓。</desc>
+  <rect width="1200" height="360" rx="18" fill="#f8f5eb"/>
+  <path d="M42 0v360M49 0v360" stroke="#d5cdb9"/>
+  <g font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" fill="#142f48">
+    <text x="86" y="57" font-family="ui-monospace,monospace" font-size="22" letter-spacing="2" fill="#2459ad">novel-distillation</text>
+    <text x="81" y="143" font-family="'Songti SC','Noto Serif CJK SC',serif" font-weight="bold" font-size="68">网文技法蒸馏</text>
+    <path d="M86 177h105" stroke="#bb462f" stroke-width="5"/>
+    <text x="83" y="240" font-size="31">同一个「水上项目」，</text>
+    <text x="83" y="289" font-size="31">两个人说的是同一件事吗？</text>
+    <g transform="rotate(-2 862 180)">
+      <rect x="579" y="39" width="565" height="294" fill="#e1dac7" />
+      <rect x="572" y="31" width="565" height="294" fill="#fffefa" stroke="#d5cdb9"/>
+      <path d="M610 94h488M610 241h488" stroke="#d5cdb9"/>
+      <text x="611" y="75" font-size="22" fill="#2459ad">游乐园试营业　 /　对白批注</text>
+      <path d="M1021 30h58v67l-29-18-29 18Z" fill="#2459ad"/>
+      <path d="M646 131h135M778 219h101" stroke="#ffe3a4" stroke-width="20"/>
+      <g font-family="'Songti SC','Noto Serif CJK SC',serif" font-size="32" font-weight="bold">
+        <text x="611" y="136">“水上项目几个人？”</text>
+        <text x="611" y="180">“今天不开，池子还没修好。”</text>
+        <text x="611" y="224">“我问你们办公室。”</text>
+      </g>
+      <path d="M774 230q54-6 109 0" stroke="#bb462f" stroke-width="3" fill="none"/>
+      <text x="612" y="291" font-size="26" fill="#ad3927">先让员工答错，再让读者看见漏雨。</text>
+    </g>
+  </g>
+</svg>
