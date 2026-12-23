@@ -1,0 +1,13 @@
+interface:
+  display_name: 网文技法蒸馏
+  short_description: 从小说样本提炼喜剧、商业经营、贴近限知与人物对白，交给 Oh-Story 排纲和写作
+  default_prompt: 用 $novel-distillation 分析这些章节，为我的小说生成四项技法卡和 Oh-Story 交接稿。
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
